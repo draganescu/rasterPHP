@@ -218,7 +218,7 @@ function mails() {
 }
 function last_mail() { $m = mails(); return $m ? end($m) : null; }
 function mcp($base, $name, $arguments = array()) {
-	list($status, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $name, 'arguments' => $arguments))), array('Authorization: Bearer demo-token', 'Content-Type: application/json'));
+	list($status, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $name, 'arguments' => $arguments))), array('Authorization: Bearer demo-token-of-32-characters-or-more', 'Content-Type: application/json'));
 	same(200, $status, "mcp $name");
 	$result = json_decode($body, true)['result'];
 	if (!empty($result['isError'])) throw new Exception("mcp $name: ".$result['content'][0]['text']);
@@ -313,7 +313,7 @@ function with_file($path, $content, $fn) {
 }
 
 $port = free_port();
-$base = server($port, array('RASTER_DB' => $db, 'RASTER_MAIL' => "log://$maildir", 'RASTER_MCP_TOKEN' => 'demo-token'));
+$base = server($port, array('RASTER_DB' => $db, 'RASTER_MAIL' => "log://$maildir", 'RASTER_MCP_TOKEN' => 'demo-token-of-32-characters-or-more'));
 $views = "$root/demo/views/cafe";
 // the spam tests: the limits stay on (every other server has CAFE_SPAM_LIMITS=off, see server())
 $spam_base = server(free_port(), array('RASTER_DB' => $db, 'RASTER_MAIL' => "log://$maildir", 'CAFE_SPAM_LIMITS' => 'on'));
@@ -687,10 +687,11 @@ test(array('D17', 'I1', 'I2', 'C23'), 'a valid booking: stored, emailed, redirec
 });
 test('D20', 'forms filled with data and spa_ classes', function () use ($base) {
 	http('POST', "$base/about", array('raster_form' => 'newsletter.signup', 'email' => 'reader@example.com'));
-	preg_match('/token=([a-f0-9]{40})/', last_mail()['text'], $t);
+	preg_match('/token=(\d+-[a-f0-9]{64})/', last_mail()['text'], $t);
 	http('GET', "$base/letters/confirm?token={$t[1]}");
 	database::instance('cms');
-	$token = R::findOne('subscriber', ' email = ? ', array('reader@example.com'))->token;
+	$token = newsletter::token(R::findOne('subscriber', ' email = ? ', array('reader@example.com')));
+	same($t[1], $token, 'one link per reader, signed:');
 	$body = http('GET', "$base/letters/stop?token=$token")[1];
 	has($body, '<strong class="spa_email">reader@example.com</strong>');
 	has($body, 'name="token" value="'.$token.'"');
@@ -1139,7 +1140,7 @@ test(array('H1', 'H2', 'H3', 'H4', 'H5', 'H11'), 'double opt-in', function () us
 	$mail = last_mail();
 	same('Confirm your Raster Café letters', $mail['subject']);
 	has($mail['text'], "$base/letters/confirm?token=", 'newsletter_confirm_page setting');
-	preg_match('/token=([a-f0-9]{40})/', $mail['text'], $t);
+	preg_match('/token=(\d+-[a-f0-9]{64})/', $mail['text'], $t);
 	$count = count(mails());
 	same("$base/journal?done=check_email", header_value(http('POST', "$base/journal", array('raster_form' => 'newsletter.signup', 'email' => 'reader@example.com'))[2], 'Location'), 'the same answer for subscribers');
 	same($count, count(mails()), 'no mail to people already subscribed');
@@ -1171,7 +1172,7 @@ test(array('H6', 'H9'), 'sending an issue', function () use ($base) {
 	same('Our first letter', $issue['subject']);
 	foreach (array('<form', '<script', '<nav', '<base') as $gone) lacks($issue['html'], $gone);
 	has($issue['html'], 'href="'.$base.'/journal"');
-	check(preg_match('#href="'.preg_quote($base, '#').'/letters/stop\?token=[a-f0-9]{40}"#', $issue['html']), 'per-reader unsubscribe link');
+	check(preg_match('#href="'.preg_quote($base, '#').'/letters/stop\?token=\d+-[a-f0-9]{64}"#', $issue['html']), 'per-reader unsubscribe link');
 	check($sent[0]['html'] !== $sent[1]['html'], 'each reader has their own link');
 	has(raster(array('send', '/journal/journal_item/opening-day'), array('RASTER_URL' => "$base/"))[1], 'was already sent');
 	$before = count(mails());
@@ -1289,9 +1290,9 @@ test(array('J1', 'J2', 'J3', 'J4', 'J5'), 'languages: template-only translation,
 test(array('M1', 'M2', 'M3'), 'the MCP endpoint', function () use ($base) {
 	same(401, http('POST', "$base/mcp", '{}')[0]);
 	same(401, http('POST', "$base/mcp", '{}', array('Authorization: Bearer wrong'))[0]);
-	same(405, http('GET', "$base/mcp", null, array('Authorization: Bearer demo-token'))[0]);
+	same(405, http('GET', "$base/mcp", null, array('Authorization: Bearer demo-token-of-32-characters-or-more'))[0]);
 	$call = function ($payload) use ($base) {
-		return http('POST', "$base/mcp", json_encode($payload), array('Authorization: Bearer demo-token', 'Content-Type: application/json'));
+		return http('POST', "$base/mcp", json_encode($payload), array('Authorization: Bearer demo-token-of-32-characters-or-more', 'Content-Type: application/json'));
 	};
 	$init = json_decode($call(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => array('protocolVersion' => '2025-03-26')))[1], true);
 	same('2025-03-26', $init['result']['protocolVersion']);
@@ -1313,7 +1314,7 @@ test(array('M1', 'M2', 'M3'), 'the MCP endpoint', function () use ($base) {
 	same(count($names), count(array_unique($names)), 'no tool is listed twice');
 	$batch = json_decode($call(array(array('jsonrpc' => '2.0', 'id' => 4, 'method' => 'ping'), array('jsonrpc' => '2.0', 'id' => 5, 'method' => 'nope')))[1], true);
 	same(-32601, $batch[1]['error']['code']);
-	same(-32700, json_decode(http('POST', "$base/mcp", 'not json', array('Authorization: Bearer demo-token'))[1], true)['error']['code']);
+	same(-32700, json_decode(http('POST', "$base/mcp", 'not json', array('Authorization: Bearer demo-token-of-32-characters-or-more'))[1], true)['error']['code']);
 });
 test('M4', 'every MCP tool', function () use ($base) {
 	$overview = mcp($base, 'site_overview');
@@ -1331,11 +1332,11 @@ test('M4', 'every MCP tool', function () use ($base) {
 	check(array_key_exists('drift', mcp($base, 'schema_status')));
 });
 test('M5', 'MCP refuses fields that are not in the templates', function () use ($base) {
-	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'update_page', 'arguments' => array('page' => '/about', 'fields' => array('made_up' => 'x'))))), array('Authorization: Bearer demo-token'));
+	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'update_page', 'arguments' => array('page' => '/about', 'fields' => array('made_up' => 'x'))))), array('Authorization: Bearer demo-token-of-32-characters-or-more'));
 	$result = json_decode($body, true)['result'];
 	check(!empty($result['isError']));
 	has($result['content'][0]['text'], "Unknown field 'made_up'");
-	has(json_decode(http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'get_page', 'arguments' => array('page' => '/nope')))), array('Authorization: Bearer demo-token'))[1], true)['result']['content'][0]['text'], 'Unknown page');
+	has(json_decode(http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'get_page', 'arguments' => array('page' => '/nope')))), array('Authorization: Bearer demo-token-of-32-characters-or-more'))[1], true)['result']['content'][0]['text'], 'Unknown page');
 });
 test('M6', 'MCP over stdio', function () use ($root) {
 	$process = proc_open(php_argv("$root/bin/raster", 'mcp'), array(0 => array('pipe', 'r'), 1 => array('pipe', 'w')), $pipes, $root, getenv());
@@ -1369,14 +1370,14 @@ test('M10', 'describe: the site in one call', function () use ($base) {
 	same('cafe', $all['settings']['theme']);
 	same(10, $all['settings']['password_min_length']);
 	foreach (array('mcp_token', 'mail') as $secret) check(!array_key_exists($secret, $all['settings']), "$secret must not be in describe");
-	check(strpos(json_encode($all['settings']), 'demo-token') === false, 'and the token is nowhere in it');
+	check(strpos(json_encode($all['settings']), 'demo-token-of-32-characters-or-more') === false, 'and the token is nowhere in it');
 	// by section, and an unknown section is an error
 	$some = mcp($base, 'describe', array('sections' => array('site', 'lint')));
 	same(array('site', 'lint'), array_keys($some));
 	same(array('vocabulary'), array_keys(mcp($base, 'describe', array('sections' => array('vocabulary')))), 'the vocabulary when asked for');
-	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'describe', 'arguments' => array('sections' => array('site'))))), array('Authorization: Bearer demo-token', 'Content-Type: application/json'));
+	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'describe', 'arguments' => array('sections' => array('site'))))), array('Authorization: Bearer demo-token-of-32-characters-or-more', 'Content-Type: application/json'));
 	check(strpos(json_decode($body, true)['result']['content'][0]['text'], "\n") === false, 'the text is compact JSON');
-	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'describe', 'arguments' => array('sections' => array('nope'))))), array('Authorization: Bearer demo-token', 'Content-Type: application/json'));
+	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'describe', 'arguments' => array('sections' => array('nope'))))), array('Authorization: Bearer demo-token-of-32-characters-or-more', 'Content-Type: application/json'));
 	has(json_decode($body, true)['result']['content'][0]['text'], 'Unknown section');
 });
 test('M11', 'vocabulary: every name a template may call', function () use ($base) {
@@ -2093,17 +2094,17 @@ test(array('M7', 'M8', 'M9'), 'MCP: invalid requests, versions, slugs, the token
 	$call = function ($url, $token, $payload) {
 		return json_decode(http('POST', "$url/mcp", json_encode($payload), array("Authorization: Bearer $token", 'Content-Type: application/json'))[1], true);
 	};
-	same(-32600, $call($base, 'demo-token', array('jsonrpc' => '2.0', 'id' => 9))['error']['code']);
-	same('2025-06-18', $call($base, 'demo-token', array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => array('protocolVersion' => '1999-01-01')))['result']['protocolVersion'], 'unknown versions get the newest');
+	same(-32600, $call($base, 'demo-token-of-32-characters-or-more', array('jsonrpc' => '2.0', 'id' => 9))['error']['code']);
+	same('2025-06-18', $call($base, 'demo-token-of-32-characters-or-more', array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => array('protocolVersion' => '1999-01-01')))['result']['protocolVersion'], 'unknown versions get the newest');
 	$item = mcp($base, 'create_item', array('collection' => 'journal', 'fields' => array('title' => 'Slug me', 'author' => 'Ana')));
 	same('a-better-slug', mcp($base, 'update_item', array('collection' => 'journal', 'id' => $item['id'], 'fields' => array('slug' => 'a-better-slug')))['slug']);
 	has(http('GET', "$base/journal/journal_item/a-better-slug")[1], 'Slug me');
 	mcp($base, 'update_item', array('collection' => 'journal', 'id' => $item['id'], 'fields' => array('enabled' => '0')));
 	same(404, http('GET', "$base/journal/journal_item/a-better-slug")[0], 'enabled is writable');
 	mcp($base, 'delete_item', array('collection' => 'journal', 'id' => $item['id']));
-	$k = server(free_port(), array('RASTER_DB' => $db, 'RASTER_MAIL' => "log://$maildir", 'CAFE_MCP_TOKEN' => 'knob-token'));
-	same(array(), $call($k, 'knob-token', array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'ping'))['result']);
-	same(401, http('POST', "$k/mcp", '{}', array('Authorization: Bearer demo-token'))[0]);
+	$k = server(free_port(), array('RASTER_DB' => $db, 'RASTER_MAIL' => "log://$maildir", 'CAFE_MCP_TOKEN' => 'knob-token-of-32-characters-or-more'));
+	same(array(), $call($k, 'knob-token-of-32-characters-or-more', array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'ping'))['result']);
+	same(401, http('POST', "$k/mcp", '{}', array('Authorization: Bearer demo-token-of-32-characters-or-more'))[0]);
 });
 test(array('F7', 'H12'), 'schema --drop --force, send without a title', function () use ($base) {
 	list($code, $out) = raster(array('schema', '--drop=faqpage.heading', '--force'));
@@ -2325,7 +2326,7 @@ test(array('L7', 'L3'), 'page cache: skipped paths, time to live, turned off', f
 });
 
 test('L8', 'page cache: cleared by hand after editing files directly', function () use ($root, $tmp, $maildir) {
-	$env = array('RASTER_ENV' => 'production', 'RASTER_DB' => test_db("$tmp/prod.sqlite"), 'RASTER_URL' => 'https://cafe.example/', 'RASTER_MAIL' => "log://$maildir", 'RASTER_MCP_TOKEN' => 'demo-token');
+	$env = array('RASTER_ENV' => 'production', 'RASTER_DB' => test_db("$tmp/prod.sqlite"), 'RASTER_URL' => 'https://cafe.example/', 'RASTER_MAIL' => "log://$maildir", 'RASTER_MCP_TOKEN' => 'demo-token-of-32-characters-or-more');
 	$prod = server(free_port(), $env);
 	$faq = "$root/demo/views/cafe/faq.html";
 	with_file($faq, str_replace('</body>', '<p>Edited by hand</p></body>', file_get_contents($faq)), function () use ($prod, $env) {
@@ -2349,7 +2350,7 @@ test('L8', 'page cache: cleared by hand after editing files directly', function 
 	});
 	same(2, raster(array('cache'), $env)[0], 'cache without clear is a usage error');
 	has(raster(array('help'))[1], 'cache clear');
-	$init = json_decode(http('POST', "$prod/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize')), array('Authorization: Bearer demo-token'))[1], true);
+	$init = json_decode(http('POST', "$prod/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize')), array('Authorization: Bearer demo-token-of-32-characters-or-more'))[1], true);
 	has($init['result']['instructions'], 'clear_cache', 'agents are told when to clear the cache');
 	same(false, json_decode(raster(array('describe', '--json', '--sections=site'))[1], true)['site']['page_cache'], 'off in development');
 });
@@ -2425,7 +2426,7 @@ test('R3', 'check() runs on every write: the form, the editor, MCP and the model
 	list($status, $body) = http('POST', "$base/api/cms/editor_save_item", array('collection' => 'booking', 'id' => 0, 'fields' => array('name' => 'Phone booking', 'date' => $day, 'time' => '19:00', 'resource' => 'dining-room', 'people' => '6'), 'lang' => 'en', 'csrf' => $token), $h);
 	same(422, $status);
 	same(array('fully_booked'), json_decode($body, true)['problems']);
-	$refused = json_decode(http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'create_item', 'arguments' => array('collection' => 'booking', 'fields' => array('name' => 'Agent', 'date' => $day, 'time' => '19:00', 'resource' => 'dining-room', 'people' => '6'))))), array('Authorization: Bearer demo-token', 'Content-Type: application/json'))[1], true)['result'];
+	$refused = json_decode(http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'create_item', 'arguments' => array('collection' => 'booking', 'fields' => array('name' => 'Agent', 'date' => $day, 'time' => '19:00', 'resource' => 'dining-room', 'people' => '6'))))), array('Authorization: Bearer demo-token-of-32-characters-or-more', 'Content-Type: application/json'))[1], true)['result'];
 	check(!empty($refused['isError']), 'MCP is refused too');
 	has($refused['content'][0]['text'], 'fully_booked');
 	cms_records::forget();
@@ -3275,7 +3276,7 @@ test('T6', 'schema --apply leaves a column SQLite won\'t drop as it was, with no
 // ## 2.1.8 batch A: page cache
 
 test(array('L9', 'L10'), 'page cache: made-up list URLs are not kept, a change deletes old pages, tracking links are hits', function () use ($root, $tmp, $maildir) {
-	$env = array('RASTER_ENV' => 'production', 'RASTER_DB' => test_db("$tmp/prod.sqlite"), 'RASTER_URL' => 'https://cafe.example/', 'RASTER_MAIL' => "log://$maildir", 'RASTER_MCP_TOKEN' => 'demo-token');
+	$env = array('RASTER_ENV' => 'production', 'RASTER_DB' => test_db("$tmp/prod.sqlite"), 'RASTER_URL' => 'https://cafe.example/', 'RASTER_MAIL' => "log://$maildir", 'RASTER_MCP_TOKEN' => 'demo-token-of-32-characters-or-more');
 	$prod = server(free_port(), $env);
 	$cache = function ($path) use ($prod) {
 		list($status, , $headers) = http('GET', "$prod$path");
@@ -3956,8 +3957,9 @@ test('H13', 'signing up twice: one subscriber, one mail within 5 minutes, the sa
 	$sent = array_slice(mails(), $before);
 	same(array('again@example.com', 'again@example.com'), array_column($sent, 'to'));
 	$links = array();
-	foreach ($sent as $mail) $links[] = preg_match('/token=([a-f0-9]{40})/', $mail['text'], $t) ? $t[1] : '';
-	same(array_fill(0, 2, R::getCell('SELECT token FROM subscriber WHERE email = ?', array('again@example.com'))), $links, 'both mails carry the link that works:');
+	foreach ($sent as $mail) $links[] = preg_match('/token=(\d+-[a-f0-9]{64})/', $mail['text'], $t) ? $t[1] : '';
+	same(array_fill(0, 2, newsletter::token(R::findOne('subscriber', ' email = ? ', array('again@example.com')))), $links, 'both mails carry the link that works:');
+	same('', (string)R::getCell('SELECT token FROM subscriber WHERE email = ?', array('again@example.com')), 'nothing of the link is stored:');
 	has(http('GET', "$base/letters/confirm?token={$links[0]}")[1], '<h1>You are subscribed</h1>');
 	same(array('newsletter.confirmation_mail'), mcp($base, 'site_overview')['events']['newsletter.subscribed'], 'who sends the confirmation:');
 	// a reset asked twice: one mail, and its link still works
@@ -4067,7 +4069,7 @@ function mcp_at_once($bases, $calls) {
 	foreach ($calls as $i => $call) {
 		$handle = curl_init($bases[$i % count($bases)].'/mcp');
 		curl_setopt_array($handle, array(CURLOPT_POST => true, CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_HTTPHEADER => array('Authorization: Bearer demo-token', 'Content-Type: application/json'),
+			CURLOPT_HTTPHEADER => array('Authorization: Bearer demo-token-of-32-characters-or-more', 'Content-Type: application/json'),
 			CURLOPT_POSTFIELDS => json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $call[0], 'arguments' => $call[1])))));
 		curl_multi_add_handle($multi, $handle);
 		$handles[] = $handle;
@@ -4085,7 +4087,7 @@ function mcp_at_once($bases, $calls) {
 }
 
 test('E33', 'items saved at once with one title each get their own slug and page, and page saves at once keep each other\'s fields (#77)', function () use ($base, $db, $maildir) {
-	$second = server(free_port(), array('RASTER_DB' => $db, 'RASTER_MAIL' => "log://$maildir", 'RASTER_MCP_TOKEN' => 'demo-token'));
+	$second = server(free_port(), array('RASTER_DB' => $db, 'RASTER_MAIL' => "log://$maildir", 'RASTER_MCP_TOKEN' => 'demo-token-of-32-characters-or-more'));
 	$about = mcp($base, 'get_page', array('page' => '/about'))['fields'];
 	$ids = array();
 	try {

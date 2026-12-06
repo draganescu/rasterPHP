@@ -150,7 +150,7 @@ $out = shell_exec(php_cmd().' '.escapeshellarg("$root/shop/seed.php").' 2>&1');
 // the studio's password, made by the seed and printed once
 $studio_password = preg_match('/password ([a-f0-9]{18}) /', (string)$out, $m) ? $m[1] : '';
 // cards through the pretend provider; the shop without a provider is further down
-$base = server(array('RASTER_DB' => $db, 'RASTER_MAIL' => "log://$maildir", 'RASTER_MCP_TOKEN' => 'shop-token', 'SHOP_PAYMENTS' => 'test'));
+$base = server(array('RASTER_DB' => $db, 'RASTER_MAIL' => "log://$maildir", 'RASTER_MCP_TOKEN' => 'shop-token-of-32-characters-or-more', 'SHOP_PAYMENTS' => 'test'));
 database::instance('cms');
 
 test('the seed puts four pieces on the shelf and makes the studio\'s account', function () use ($out) {
@@ -464,7 +464,7 @@ test('buyers with an account see their own orders, and only theirs', function ()
 
 test('agents: orders over MCP with the same rules, and the run_action tool', function () use ($base) {
 	$call = function ($name, $arguments) use ($base) {
-		list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $name, 'arguments' => $arguments))), array('Authorization: Bearer shop-token', 'Content-Type: application/json'));
+		list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $name, 'arguments' => $arguments))), array('Authorization: Bearer shop-token-of-32-characters-or-more', 'Content-Type: application/json'));
 		return json_decode($body, true)['result'];
 	};
 	$overview = $call('site_overview', array())['structuredContent'];

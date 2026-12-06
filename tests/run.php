@@ -551,7 +551,7 @@ test('required emails come from the model', function () {
 
 $port = free_port();
 $base = "http://127.0.0.1:$port";
-$server = proc_open(php_argv('-S', "127.0.0.1:$port", "$root/index.php"), array(1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes, $root, array('RASTER_DB' => $db, 'RASTER_MCP_TOKEN' => 'test-token', 'RASTER_MAIL' => "log://$maildir", 'RASTER_SECRET' => 'test-secret', 'PATH' => getenv('PATH')));
+$server = proc_open(php_argv('-S', "127.0.0.1:$port", "$root/index.php"), array(1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes, $root, array('RASTER_DB' => $db, 'RASTER_MCP_TOKEN' => 'test-token-of-32-characters-or-more', 'RASTER_MAIL' => "log://$maildir", 'RASTER_SECRET' => 'test-secret', 'PATH' => getenv('PATH')));
 register_shutdown_function(function () use ($server, $db, $maildir) {
 	proc_terminate($server); proc_close($server);
 	array_map('unlink', glob("$db*") ?: array());
@@ -573,7 +573,7 @@ function http($method, $url, $body = null, $headers = array()) {
 }
 function mcp_call($name, $arguments = array()) {
 	global $base;
-	list($status, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $name, 'arguments' => $arguments))), array('Authorization: Bearer test-token', 'Content-Type: application/json'));
+	list($status, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $name, 'arguments' => $arguments))), array('Authorization: Bearer test-token-of-32-characters-or-more', 'Content-Type: application/json'));
 	same(200, $status, 'mcp status');
 	$response = json_decode($body, true);
 	return $response['result'];
@@ -797,11 +797,53 @@ test('mcp requires a token', function () use ($base) {
 	same(401, http('POST', "$base/mcp", '{}')[0]);
 	same(401, http('POST', "$base/mcp", '{}', array('Authorization: Bearer wrong'))[0]);
 });
+test('a token for /mcp under 32 characters turns MCP over HTTP off, and doctor says so', function () use ($root, $db) {
+	same(32, mcp::TOKEN_MIN);
+	$titles = function ($environment) use ($root) {
+		$found = array();
+		foreach (raster_project::doctor($root, 'application', $environment) as $c) if (strpos($c['title'], 'MCP token') !== false) $found[] = $c['status'].' '.$c['title'];
+		return $found;
+	};
+	try {
+		config::set('mcp_token')->to(str_repeat('a', 31));
+		same('', mcp::token(), '31 characters:');
+		same(str_repeat('a', 31), mcp::configured());
+		same(array('warn The MCP token is too short, so MCP over HTTP is off'), $titles('development'));
+		same(array('fail The MCP token is too short, so MCP over HTTP is off'), $titles('production'));
+		config::set('mcp_token')->to(' '.str_repeat('a', 32).' ');
+		same(str_repeat('a', 32), mcp::token(), '32 characters:');
+		same(array(), $titles('production'));
+		config::set('mcp_token')->to(null);
+		same('', mcp::token());
+		same(array(), $titles('production'), 'no token, nothing to say:');
+	} finally {
+		config::set('mcp_token')->to(null);
+	}
+	// over HTTP: a short token is no token (404), even for whoever knows it
+	$server = function ($token) use ($root, $db) {
+		$port = free_port();
+		$process = proc_open(php_argv('-S', "127.0.0.1:$port", "$root/index.php"), array(1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes, $root, array('RASTER_DB' => $db, 'RASTER_MCP_TOKEN' => $token, 'RASTER_SECRET' => 'test-secret', 'PATH' => getenv('PATH')));
+		for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++) usleep(100000);
+		return array($process, "http://127.0.0.1:$port");
+	};
+	$ping = json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'ping'));
+	foreach (array(str_repeat('s', 31) => 404, str_repeat('s', 32) => 200) as $token => $expected) {
+		list($process, $url) = $server($token);
+		try {
+			list($status, $body) = http('POST', "$url/mcp", $ping, array("Authorization: Bearer $token", 'Content-Type: application/json'));
+			same($expected, $status, strlen($token).' characters: '.$body);
+			if ($expected === 404) check(strpos($body, '32 characters or more') !== false, $body);
+			else same(401, http('POST', "$url/mcp", $ping, array('Authorization: Bearer '.substr($token, 0, 31)))[0], 'a wrong token:');
+		} finally {
+			proc_terminate($process); proc_close($process);
+		}
+	}
+});
 test('mcp initialize and tools', function () use ($base) {
-	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => array('protocolVersion' => '2025-06-18'))), array('Authorization: Bearer test-token'));
+	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => array('protocolVersion' => '2025-06-18'))), array('Authorization: Bearer test-token-of-32-characters-or-more'));
 	$r = json_decode($body, true);
 	same('2025-06-18', $r['result']['protocolVersion']);
-	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list')), array('Authorization: Bearer test-token'));
+	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list')), array('Authorization: Bearer test-token-of-32-characters-or-more'));
 	check(count(json_decode($body, true)['result']['tools']) >= 10);
 });
 test('mcp edits pages with revisions', function () use ($base) {
@@ -1001,10 +1043,10 @@ test('a malformed MCP message is answered and the stdio server goes on (#134)', 
 	same(trim(file_get_contents($root.'/system/VERSION')), $answers[7]['result']['serverInfo']['version']);
 });
 test('a malformed MCP message over HTTP gets JSON-RPC errors (#134)', function () use ($base) {
-	list($status, $body) = http('POST', "$base/mcp", '[1,2]', array('Authorization: Bearer test-token', 'Content-Type: application/json'));
+	list($status, $body) = http('POST', "$base/mcp", '[1,2]', array('Authorization: Bearer test-token-of-32-characters-or-more', 'Content-Type: application/json'));
 	same(200, $status, $body);
 	same(array(-32600, -32600), array_map(function ($a) { return $a['error']['code']; }, json_decode($body, true)));
-	list($status, $body) = http('POST', "$base/mcp", '{"jsonrpc":"2.0","id":1,"method":{"a":1}}', array('Authorization: Bearer test-token'));
+	list($status, $body) = http('POST', "$base/mcp", '{"jsonrpc":"2.0","id":1,"method":{"a":1}}', array('Authorization: Bearer test-token-of-32-characters-or-more'));
 	same(-32600, json_decode($body, true)['error']['code'], $body);
 });
 test('MCP over HTTP finds the token where Apache and PHP-FPM put it (#106)', function () {
@@ -1217,12 +1259,13 @@ test('newsletter: double opt-in, send, one-click unsubscribe', function () use (
 	same(303, $status);
 	check(strpos(location($headers), 'done=check_email') !== false);
 	$mail = last_mail();
-	check($mail && preg_match('/token=([a-f0-9]{40})/', $mail['text'], $t), 'confirmation email');
+	check($mail && preg_match('/token=(\d+-[a-f0-9]{64})/', $mail['text'], $t), 'confirmation email');
 	check(strpos(http('GET', "$base/newsletter-confirm?token={$t[1]}")[1], 'You are subscribed') !== false, 'confirm');
 	// what was typed at sign-up shows on the page as text, never as markup
+	// (the link is signed for the address, so the changed one has its own)
 	cms_store::connect();
 	R::exec('UPDATE subscriber SET email = ? WHERE email = ?', array('"<img src=x onerror=alert(1)>"@example.com', 'reader@example.com'));
-	$page = http('GET', "$base/newsletter-confirm?token={$t[1]}")[1];
+	$page = http('GET', "$base/newsletter-confirm?token=".subscriber_token('"<img src=x onerror=alert(1)>"@example.com'))[1];
 	check(strpos($page, '<img src=x') === false && strpos($page, '&quot;&lt;img src=x onerror=alert(1)&gt;&quot;@example.com') !== false, 'the address is escaped');
 	R::exec('UPDATE subscriber SET email = ? WHERE email = ?', array('reader@example.com', '"<img src=x onerror=alert(1)>"@example.com'));
 	$env = 'RASTER_DB='.escapeshellarg($db).' RASTER_MAIL='.escapeshellarg("log://$maildir").' RASTER_URL='.escapeshellarg("$base/");
@@ -2700,6 +2743,57 @@ test('an old md5 password logs in once and is rehashed, but 1.x\'s admin/admin n
 	check($id > 0, 'an old account logs in');
 	check(strpos((string)R::getCell('SELECT password FROM user WHERE id = ?', array($id)), '$') === 0, 'and its password is rehashed');
 });
+test('doctor warns while accounts still have a Raster 1.x md5 password hash', function () use ($root) {
+	authentication::connect();
+	$warning = function () use ($root) {
+		foreach (raster_project::doctor($root, 'application', 'development') as $c) {
+			if (strpos($c['title'], 'still have a Raster 1.x password hash (md5)') !== false) return $c;
+		}
+		return null;
+	};
+	R::exec('DELETE FROM user WHERE password = ? OR username = ?', array(md5('legacyadmin'), 'legacycarol'));
+	same(0, authentication::old_hashes());
+	same(null, $warning(), 'no old hash, no warning:');
+	foreach (array('legacycarol' => md5('carols secret'), 'legacydan' => md5('dans secret'), 'notmd5' => str_repeat('z', 32)) as $name => $hash) {
+		R::exec('DELETE FROM user WHERE username = ?', array($name));
+		$user = R::dispense('user');
+		$user->username = $name; $user->email = ''; $user->name = $name; $user->role = 'member';
+		$user->password = $hash;
+		R::store($user);
+	}
+	try {
+		same(2, authentication::old_hashes(), '32 characters that are not hex are no md5:');
+		$found = $warning();
+		same(array('warn', '2 account(s) still have a Raster 1.x password hash (md5)'), array($found['status'], $found['title']));
+		check(strpos($found['detail'], 'log in once') !== false && strpos($found['detail'], 'php bin/raster user') !== false, $found['detail']);
+		// a frozen database is only read
+		$was = R::getRedBean()->isFrozen();
+		R::freeze(true);
+		try {
+			same(2, authentication::old_hashes());
+		} finally {
+			R::freeze($was);
+		}
+		// the hashes are left as they are: logging in is what replaces one
+		same(md5('carols secret'), R::getCell('SELECT password FROM user WHERE username = ?', array('legacycarol')));
+		check(authentication::check_login('legacycarol', 'carols secret') > 0);
+		same(1, authentication::old_hashes(), 'after one of them logged in:');
+		same('1 account(s) still have a Raster 1.x password hash (md5)', $warning()['title']);
+	} finally {
+		R::exec('DELETE FROM user WHERE username IN (?, ?, ?)', array('legacycarol', 'legacydan', 'notmd5'));
+	}
+});
+test('doctor and old password hashes: a database with no accounts yet is fine', function () use ($root) {
+	$db = test_db(sys_get_temp_dir().'/raster-nousers-'.getmypid().'.sqlite');
+	try {
+		$out = shell_exec('RASTER_DB='.escapeshellarg($db).' '.php_cmd().' '.escapeshellarg("$root/bin/raster").' doctor --json 2>&1');
+		$report = json_decode((string)$out, true);
+		check(is_array($report) && !empty($report['checks']), 'doctor answered: '.$out);
+		foreach ($report['checks'] as $c) check(strpos($c['title'], 'password hash') === false, $c['title']);
+	} finally {
+		array_map('unlink', glob("$db*") ?: array());
+	}
+});
 test('the account form\'s current password counts against the lock', function () use ($base) {
 	authentication::connect();
 	authentication::save_user('guess@example.test', 'right password', 'member');
@@ -3030,9 +3124,13 @@ function confirmation_links($dir) {
 		$raw = file_get_contents($file);
 		if (!preg_match('/^To: (.*)$/m', $raw, $to)) continue;
 		$text = preg_match('/Content-Type: text\/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n(.*?)\r\n--/s', $raw, $m) ? base64_decode($m[1]) : '';
-		$links[trim($to[1])][] = preg_match('/token=([a-f0-9]{40})/', $text, $t) ? $t[1] : '';
+		$links[trim($to[1])][] = preg_match('/token=(\d+-[a-f0-9]{64})/', $text, $t) ? $t[1] : '';
 	}
 	return $links;
+}
+// the token a subscriber's links carry: signed, never stored
+function subscriber_token($email) {
+	return newsletter::token(R::findOne('subscriber', ' email = ? ', array($email)));
 }
 $subscribed_seen = array();
 function test_newsletter_subscribed($payload) {
@@ -3055,7 +3153,7 @@ test('many sign-ups at once with the same addresses leave one subscriber each', 
 	$links = confirmation_links($dir);
 	same(25, count($links), 'addresses that got a confirmation:');
 	foreach ($links as $email => $tokens) {
-		same(array(R::getCell('SELECT token FROM subscriber WHERE email = ?', array($email))), array_values(array_unique($tokens)), "the links $email got:");
+		same(array(subscriber_token($email)), array_values(array_unique($tokens)), "the links $email got:");
 	}
 	// each one is noted as sent, under the lock, before it goes (#213)
 	same(25, array_sum(array_map('count', $links)), 'confirmations sent for 25 addresses:');
@@ -3065,15 +3163,114 @@ test('signing up again within 5 minutes sends nothing; later, the same link agai
 	cms_store::connect();
 	$before = count(glob("$maildir/*.eml"));
 	same('pending', newsletter::subscribe('twice@example.com', 'Twice'));
-	$token = R::getCell('SELECT token FROM subscriber WHERE email = ?', array('twice@example.com'));
+	$token = subscriber_token('twice@example.com');
+	same('', (string)R::getCell('SELECT token FROM subscriber WHERE email = ?', array('twice@example.com')), 'nothing of the link is stored:');
 	same('pending', newsletter::subscribe('Twice@Example.com ', 'Twice again'), 'the same answer:');
-	same($token, R::getCell('SELECT token FROM subscriber WHERE email = ?', array('twice@example.com')), 'the token after the second sign-up:');
+	same($token, subscriber_token('twice@example.com'), 'the token after the second sign-up:');
 	same(1, (int)R::getCell('SELECT COUNT(*) FROM subscriber WHERE email = ?', array('twice@example.com')));
 	same($before + 1, count(glob("$maildir/*.eml")), 'mails within 5 minutes:');
 	R::exec('UPDATE subscriber SET confirm_sent_at = ? WHERE email = ?', array(date('Y-m-d H:i:s', time() - 6 * 60), 'twice@example.com'));
 	same('pending', newsletter::subscribe('twice@example.com', 'Twice'));
 	same($before + 2, count(glob("$maildir/*.eml")), 'mails 6 minutes later:');
 	same(array($token, $token), confirmation_links($maildir)['twice@example.com'], 'the links the two mails carry:');
+});
+
+test('newsletter links are signed with the site\'s key: a new subscriber\'s row holds no token', function () use ($base) {
+	cms_store::connect();
+	same('pending', newsletter::subscribe('signed@example.com'));
+	$row = R::findOne('subscriber', ' email = ? ', array('signed@example.com'));
+	same('', (string)$row->token, 'the token column of a new row:');
+	$token = newsletter::token($row);
+	same(1, preg_match('/^'.(int)$row->id.'-[a-f0-9]{64}$/', $token), $token);
+	same(array($token), array_slice(confirmation_links($GLOBALS['maildir'])['signed@example.com'], -1), 'the link in the email:');
+	same((int)$row->id, (int)newsletter::find_by_token($token)->id);
+	// a signature is one reader's: another id, another address or a changed digit opens nothing
+	newsletter::subscribe('signed-other@example.com');
+	$other = R::findOne('subscriber', ' email = ? ', array('signed-other@example.com'));
+	same(null, newsletter::find_by_token((int)$other->id.substr($token, strpos($token, '-'))), 'on another reader:');
+	same(null, newsletter::find_by_token(substr($token, 0, -1).(substr($token, -1) === '0' ? '1' : '0')), 'changed:');
+	same(null, newsletter::find_by_token(newsletter::token(array('id' => $row->id, 'email' => 'someone@else.example'))), 'for another address:');
+	foreach (array('', '0-'.str_repeat('a', 64), (int)$row->id.'-', str_repeat('a', 64), array($token), null) as $bad) same(null, newsletter::find_by_token($bad), 'not a token: '.json_encode($bad));
+	// the link confirms, and the same one unsubscribes
+	check(strpos(http('GET', "$base/newsletter-confirm?token=$token")[1], 'You are subscribed') !== false, 'confirm');
+	check(strpos(form_post("$base/newsletter-unsubscribe?token=$token", array('raster_form' => 'newsletter.unsubscribe'))[1], 'You are unsubscribed') !== false, 'unsubscribe');
+	same('unsubscribed', R::getCell('SELECT status FROM subscriber WHERE email = ?', array('signed@example.com')));
+});
+
+test('a link an older Raster mailed still works: its token is hashed at first use, and a stored hash is no token', function () use ($base) {
+	cms_store::connect();
+	$old = function ($email, $raw, $status = 'pending') {
+		R::exec('DELETE FROM subscriber WHERE email = ?', array($email));
+		$subscriber = R::dispense('subscriber');
+		foreach (array('email' => $email, 'name' => '', 'status' => $status, 'token' => $raw, 'source' => '', 'created_at' => R::isoDateTime()) as $name => $value) $subscriber->$name = $value;
+		return (int)R::store($subscriber);
+	};
+	$stored = function ($email) { return (string)R::getCell('SELECT token FROM subscriber WHERE email = ?', array($email)); };
+	$raw = bin2hex(random_bytes(20));
+	$old('old-link@example.com', $raw);
+	// the hash of a raw token that is still stored opens nothing, and upgrades nothing
+	same(null, newsletter::find_by_token(hash('sha256', $raw)));
+	check(strpos(http('GET', "$base/newsletter-confirm?token=".hash('sha256', $raw))[1], 'Link not valid') !== false, 'the hash as a token');
+	same($raw, $stored('old-link@example.com'), 'still as it was:');
+	// the old confirmation link confirms, and the row keeps only the hash
+	check(strpos(http('GET', "$base/newsletter-confirm?token=$raw")[1], 'You are subscribed') !== false, 'the old link confirms');
+	same('confirmed', R::getCell('SELECT status FROM subscriber WHERE email = ?', array('old-link@example.com')));
+	same(hash('sha256', $raw), $stored('old-link@example.com'), 'what is stored after the first use:');
+	// what is stored now is no token, whoever reads the database
+	same(null, newsletter::find_by_token($stored('old-link@example.com')));
+	check(strpos(http('GET', "$base/newsletter-unsubscribe?token=".$stored('old-link@example.com'))[1], 'Link not valid') !== false, 'the stored hash as a token');
+	check(strpos(http('GET', "$base/newsletter-unsubscribe?token=".hash('sha256', $stored('old-link@example.com')))[1], 'Link not valid') !== false, 'nor its hash');
+	// the old link goes on working, for the unsubscribe link of an old issue
+	check(strpos(http('GET', "$base/newsletter-unsubscribe?token=$raw")[1], 'old-link@example.com') !== false, 'the old link opens the form');
+	check(strpos(form_post("$base/newsletter-unsubscribe?token=$raw", array('raster_form' => 'newsletter.unsubscribe'))[1], 'You are unsubscribed') !== false, 'and unsubscribes');
+	same('unsubscribed', R::getCell('SELECT status FROM subscriber WHERE email = ?', array('old-link@example.com')));
+	// an old reader's next issue carries a signed link, and both unsubscribe
+	$id = $old('old-reader@example.com', $raw = bin2hex(random_bytes(20)), 'confirmed');
+	$signed = newsletter::token(array('id' => $id, 'email' => 'old-reader@example.com'));
+	same(array('id', 'email', 'name'), array_keys(newsletter::recipients(null)[0]), 'no token in the rows an issue is sent to:');
+	check(strpos(http('GET', "$base/newsletter-unsubscribe?token=$signed")[1], 'old-reader@example.com') !== false, 'the signed link');
+	same($raw, $stored('old-reader@example.com'), 'a signed link leaves the old token alone:');
+	check(strpos(http('GET', "$base/newsletter-unsubscribe?token=$raw")[1], 'old-reader@example.com') !== false, 'the old link');
+	same(hash('sha256', $raw), $stored('old-reader@example.com'));
+	// signing up again ends the old token, as it did when a new one replaced it
+	R::exec('UPDATE subscriber SET status = ? WHERE email = ?', array('unsubscribed', 'old-reader@example.com'));
+	same('pending', newsletter::subscribe('old-reader@example.com'));
+	same('', $stored('old-reader@example.com'));
+	same(null, newsletter::find_by_token($raw), 'the old link after a new sign-up:');
+	R::exec('DELETE FROM subscriber WHERE email IN (?, ?)', array('old-link@example.com', 'old-reader@example.com'));
+});
+
+test('without a key that lasts no newsletter link is made: no confirmation is mailed and no issue sent', function () use ($maildir) {
+	cms_store::connect();
+	$file = APPBASE.'data/secret';
+	$kept = is_file($file) ? file_get_contents($file) : null;
+	$was = getenv('RASTER_SECRET');
+	try {
+		check(util::secret_lasts(), 'RASTER_SECRET lasts');
+		// a command with no RASTER_SECRET and no data/secret signs with a key of its own
+		putenv('RASTER_SECRET');
+		@unlink($file);
+		util::$secret = null;
+		check(util::secret() !== '' && !util::secret_lasts(), 'a command\'s own key does not last');
+		same('', newsletter::token(array('id' => 1, 'email' => 'a@example.com')));
+		$before = count(glob("$maildir/*.eml"));
+		same('pending', newsletter::subscribe('nokey@example.com'));
+		same($before, count(glob("$maildir/*.eml")), 'confirmations mailed without a key:');
+		$refused = '';
+		try { newsletter::send_issue('/zz-nokey', '<html></html>', 'No key'); } catch (RuntimeException $e) { $refused = $e->getMessage(); }
+		check(strpos($refused, 'No key to sign the unsubscribe links with') === 0, 'send_issue: '.$refused);
+		same(null, newsletter::issue('/zz-nokey'), 'no issue was started:');
+		// the site's own file, read by this user, lasts
+		file_put_contents($file, str_repeat('ab', 32));
+		util::$secret = null;
+		check(util::secret_lasts(), 'data/secret lasts');
+		same(1, preg_match('/^1-[a-f0-9]{64}$/', newsletter::token(array('id' => 1, 'email' => 'a@example.com'))));
+	} finally {
+		putenv($was === false ? 'RASTER_SECRET' : "RASTER_SECRET=$was");
+		util::$secret = null;
+		if ($kept === null) @unlink($file); else file_put_contents($file, $kept);
+		R::exec('DELETE FROM subscriber WHERE email = ?', array('nokey@example.com'));
+	}
 });
 
 test('a sign-up inside a transaction is mailed after the commit, and not at all after a rollback (#77)', function () use ($maildir) {
@@ -3100,7 +3297,7 @@ test('a sign-up inside a transaction is mailed after the commit, and not at all 
 		same(array($before, array()), $inside, 'mails and events before the commit:');
 		same(array('kept@example.com pending'), $subscribed_seen, 'newsletter.subscribed after the commit:');
 		same($before + 1, count(glob("$maildir/*.eml")), 'mails after the commit:');
-		same(array(R::getCell('SELECT token FROM subscriber WHERE email = ?', array('kept@example.com'))), confirmation_links($maildir)['kept@example.com']);
+		same(array(subscriber_token('kept@example.com')), confirmation_links($maildir)['kept@example.com']);
 	} finally {
 		event::unbind('newsletter.subscribed')->from(null, 'test_newsletter_subscribed');
 	}
@@ -3136,7 +3333,8 @@ function race_php($code, $count = 4, $env = array()) {
 	global $root, $db, $maildir;
 	reconnect();
 	$start = sprintf('%.6F', microtime(true) + 0.5 + 0.1 * $count);
-	$env = array_merge(array('RASTER_DB' => $db, 'RASTER_ENV' => 'development', 'RASTER_MAIL' => "log://$maildir", 'PATH' => getenv('PATH')), $env);
+	// the suite's key, as its servers have: the newsletter signs its links with it
+	$env = array_merge(array('RASTER_DB' => $db, 'RASTER_ENV' => 'development', 'RASTER_MAIL' => "log://$maildir", 'RASTER_SECRET' => 'test-secret', 'PATH' => getenv('PATH')), $env);
 	$processes = array();
 	for ($n = 0; $n < $count; $n++) {
 		$script = 'require "'.$root.'/system/boot.php"; boot::$appname = "application"; boot::cli(); cms_store::connect(); $n = '.$n.';'
@@ -9117,7 +9315,7 @@ test('P1.B: /ro/api and /ro/mcp answer as /api and /mcp, and /ro/ forms pass the
 		same(200, $status);
 		same(http('GET', "$base/api/site/year")[1], $body);
 		same(404, http('GET', "$base/ro/api/welcome/hello")[0]);
-		list($status, $body) = http('POST', "$base/ro/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list')), array('Authorization: Bearer test-token', 'Content-Type: application/json'));
+		list($status, $body) = http('POST', "$base/ro/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list')), array('Authorization: Bearer test-token-of-32-characters-or-more', 'Content-Type: application/json'));
 		same(200, $status);
 		check(strpos($body, '"describe"') !== false, $body);
 		same(401, http('POST', "$base/ro/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list')), array('Content-Type: application/json'))[0], 'no token');
@@ -10311,18 +10509,18 @@ test('P2.C: read_asset and write_asset: a theme\'s CSS, JS and SVG, with write_v
 			}
 		});
 		// over HTTP, reading is offered and writing waits for mcp_write_views
-		list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list')), array('Authorization: Bearer test-token'));
+		list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list')), array('Authorization: Bearer test-token-of-32-characters-or-more'));
 		$names = array_column(json_decode($body, true)['result']['tools'], 'name');
 		check(in_array('read_asset', $names, true) && !in_array('write_asset', $names, true), json_encode($names));
 		// so do the tools that write the dictionaries and the config
 		check(in_array('read_strings', $names, true) && in_array('translation_status', $names, true), 'reading is offered');
 		check(!in_array('write_strings', $names, true) && !in_array('set_languages', $names, true), 'writing files waits for mcp_write_views');
 		foreach (array(array('set_languages', array('languages' => array('en', 'ro'))), array('write_strings', array('file' => 'zzp2c', 'lang' => 'en', 'strings' => array('a' => 'b')))) as $call) {
-			list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $call[0], 'arguments' => $call[1]))), array('Authorization: Bearer test-token'));
+			list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $call[0], 'arguments' => $call[1]))), array('Authorization: Bearer test-token-of-32-characters-or-more'));
 			same(-32602, json_decode($body, true)['error']['code'], $call[0]);
 		}
 		check(strpos(file_get_contents(APPBASE.'config/the_app.php'), "'multilingual'") === false, 'the config is untouched');
-		list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'write_asset', 'arguments' => array('path' => 'style.css', 'content' => 'x')))), array('Authorization: Bearer test-token'));
+		list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'write_asset', 'arguments' => array('path' => 'style.css', 'content' => 'x')))), array('Authorization: Bearer test-token-of-32-characters-or-more'));
 		same(-32602, json_decode($body, true)['error']['code']);
 		same(strlen($kept) + 21, strlen(file_get_contents($css)));
 		check(strpos(json_encode(mcp_call('read_asset', array('path' => 'zzp2c_link.css'))), 'sk-live-789') === false, 'nothing read through a link over HTTP');
@@ -13315,7 +13513,7 @@ test('P4.A: off, every bundled sender\'s mail is what it was, byte for byte (D13
 	$subscriber = R::findOne('subscriber', ' email = ? ', array('zzp4a-off@example.test'));
 	check(!isset($subscriber->lang), 'off, no lang is stored');
 	$then = p4a_sent(function () use ($subscriber) {
-		mail::send_view('_email/newsletter_confirm', 'zzp4a-off@example.test', array('confirm_url' => util::url('newsletter-confirm', array('token' => $subscriber->token)), 'name' => 'Ana'));
+		mail::send_view('_email/newsletter_confirm', 'zzp4a-off@example.test', array('confirm_url' => util::url('newsletter-confirm', array('token' => newsletter::token($subscriber))), 'name' => 'Ana'));
 	});
 	foreach ($off as $what => $setting) {
 		with_settings($setting, function () use ($what, $then) {
@@ -13387,7 +13585,7 @@ function p4b_subscribers($fn) {
 	try {
 		return $fn(function ($email, $fields = array()) {
 			$subscriber = R::dispense('subscriber');
-			foreach ($fields + array('email' => $email, 'name' => '', 'status' => 'confirmed', 'token' => sha1($email), 'source' => '', 'created_at' => R::isoDateTime()) as $name => $value) $subscriber->$name = $value;
+			foreach ($fields + array('email' => $email, 'name' => '', 'status' => 'confirmed', 'token' => '', 'source' => '', 'created_at' => R::isoDateTime()) as $name => $value) $subscriber->$name = $value;
 			return (int)R::store($subscriber);
 		});
 	} finally {
@@ -13418,7 +13616,7 @@ test('P4.B: newsletter recipients in a language are those who read it; no lang, 
 			same(array('cy@example.test', 'eve@example.test'), $emails(newsletter::recipients(null, 'ro')), 'ro');
 			same(array('ana@example.test', 'bob@example.test', 'dan@example.test', 'fay@example.test'), $emails(newsletter::recipients(null, 'en')), "en: '' and a dropped language too");
 			$row = newsletter::recipients(null, 'ro')[0];
-			same(array('id', 'email', 'name', 'token'), array_keys($row), 'the rows keep their keys');
+			same(array('id', 'email', 'name'), array_keys($row), 'the rows keep their keys');
 			// an issue: only those it has not reached
 			$issue = R::dispense('newsletterissue');
 			$issue->url = '/ro/zzp4b-issue';
@@ -13441,7 +13639,7 @@ test('P4.B: newsletter recipients in a language are those who read it; no lang, 
 		foreach (p4_off_settings() as $what => $setting) {
 			with_settings($setting, function () use ($what) {
 				same(newsletter::recipients(null), newsletter::recipients(null, 'ro'), $what);
-				same(array('id', 'email', 'name', 'token'), array_keys(newsletter::recipients(null, 'ro')[0]), $what);
+				same(array('id', 'email', 'name'), array_keys(newsletter::recipients(null, 'ro')[0]), $what);
 			});
 		}
 	});

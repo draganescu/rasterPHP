@@ -46,6 +46,16 @@ class authentication
 		return cms_store::table_exists('user');
 	}
 
+	// How many accounts still have Raster 1.x's unsalted md5 of their
+	// password (32 hex): check_login() replaces it at their next login.
+	// `doctor` warns about them. It only reads, so a frozen database is fine.
+	static function old_hashes() {
+		database::instance();
+		if (!database::configured() || !self::table_ready() || !array_key_exists('password', cms_store::columns('user'))) return 0;
+		$rows = database::instance('authentication')->short_hashes();
+		return count(array_filter($rows, function ($row) { return preg_match('/^[a-f0-9]{32}$/', (string)$row['password']) === 1; }));
+	}
+
 	// accounts from the first agent-friendly version lived in usersdata
 	static function migrate() {
 		static $done = false;

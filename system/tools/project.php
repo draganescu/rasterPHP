@@ -535,13 +535,30 @@ class raster_project
 			// no database is reported above
 		}
 
-		// the key form stamps are signed with: a file the web server made
-		// can be one this user can't read, and a broken one turns stamps off
+		// accounts carried over from Raster 1.x keep an unsalted md5 of their
+		// password until they next log in: a copy of the database gives those
+		// passwords away
+		try {
+			$old = authentication::old_hashes();
+			if ($old) $add('warn', "$old account(s) still have a Raster 1.x password hash (md5)", "It is replaced the next time each of them logs in.\nUntil then a copy of the database gives the password away. Ask them to log in once, or set a new password (it is read from standard input): php bin/raster user <email|name> --password=-");
+		} catch (Exception $e) {
+			// no database is reported above
+		}
+
+		// a token for /mcp too short to be one: mcp::token() takes it as none
+		$token = mcp::configured();
+		if ($token !== '' && strlen($token) < mcp::TOKEN_MIN) {
+			$add($environment === 'production' ? 'fail' : 'warn', 'The MCP token is too short, so MCP over HTTP is off', 'A token under '.mcp::TOKEN_MIN." characters could be guessed, so it counts as none and /mcp answers 404.\nSet RASTER_MCP_TOKEN (or config mcp_token) to ".mcp::TOKEN_MIN.' random characters or more: openssl rand -hex 32');
+		}
+
+		// the key form stamps and the newsletter's links are signed with: a
+		// file the web server made can be one this user can't read, and a
+		// broken one turns stamps off
 		$secret = $app_dir.'/data/secret';
 		if ((string)getenv('RASTER_SECRET') === '' && file_exists($secret) && (!is_readable($secret) || !preg_match('/^[0-9a-f]{64}$/', trim((string)@file_get_contents($secret))))) {
 			// doctor runs as whoever typed it, maybe not the web server's
 			// user, so it can only say what this user sees
-			$add('warn', "this user can't read data/secret (or it isn't a key); if the web server can't either, the spam stamp is off", 'Delete it and let the site make it again, or set RASTER_SECRET');
+			$add('warn', "this user can't read data/secret (or it isn't a key); if the web server can't either, the spam stamp is off", "Delete it and let the site make it again, or set RASTER_SECRET.\nA new key ends the newsletter links already mailed, and without the key this user can't send an issue (`raster send`)");
 		}
 
 		// deprecations, minus the ones config allow_deprecated says are on purpose
@@ -595,8 +612,6 @@ class raster_project
 			if (config::get('trusted_url') && strpos((string)config::get('link_uri'), 'https://') !== 0) $add('warn', 'The site address is not https');
 			$transport = mail::transport();
 			if (strpos($transport, 'log://') === 0) $add('warn', 'Mail is written to files, not sent', 'Set RASTER_MAIL to smtp://… or mail://');
-			$token = getenv('RASTER_MCP_TOKEN') ?: config::get('mcp_token');
-			if ($token && strlen($token) < 32) $add('fail', 'The MCP token is short', 'Use at least 32 random characters');
 			if (!getenv('RASTER_ENV')) $add('warn', 'RASTER_ENV is not set', 'Production is picked from the host name; set RASTER_ENV=production on the server');
 			// PHP without a php.ini shows its errors, paths and all
 			if (!in_array(strtolower((string)ini_get('display_errors')), array('', '0', 'off', 'false', 'no'), true)) {

@@ -205,7 +205,7 @@ test('doctor in production', function () use ($site) {
 	same('production', $report['environment']);
 	$titles = array_map(function ($c) { return $c['status'].' '.$c['title']; }, $report['checks']);
 	check(in_array('fail Site address', $titles), implode(', ', $titles));
-	check(in_array('fail The MCP token is short', $titles));
+	check(in_array('fail The MCP token is too short, so MCP over HTTP is off', $titles));
 	check(in_array('fail The database and the templates differ', $titles), 'a new production database needs schema --apply');
 	same(0, raster($site, array('schema', '--apply'), $env)[0]);
 	list($code, $out) = raster($site, array('doctor'), array('RASTER_ENV' => 'production', 'RASTER_URL' => 'https://site.example/', 'RASTER_MAIL' => 'smtp://mail.example:587', 'RASTER_MCP_TOKEN' => null));

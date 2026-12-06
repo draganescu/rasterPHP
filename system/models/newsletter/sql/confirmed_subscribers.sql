@@ -1,1 +1,1 @@
-SELECT id, email, name, token FROM subscriber WHERE status = 'confirmed' ORDER BY id
+SELECT id, email, name FROM subscriber WHERE status = 'confirmed' ORDER BY id

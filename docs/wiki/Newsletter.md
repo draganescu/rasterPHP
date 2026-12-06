@@ -112,7 +112,7 @@ The site's address, `RASTER_URL` (or the `site_url` setting), is required, so li
 <a href="<!-- print.newsletter.unsubscribe_url /-->">Unsubscribe</a>
 ```
 
-On the website this links to the unsubscribe page; in a sent issue, each reader's copy links with their own token. `raster send` warns you if the page has none (readers can still use their mail program's button).
+On the website this links to the unsubscribe page; in a sent issue, each reader's copy links with their own token. The token is signed with the site's key (`RASTER_SECRET`, else `application/data/secret`) and is not kept in the database, so run `raster send` as a user who can read that key (the web server's user, or with `RASTER_SECRET` set): without it `send` refuses. A new key ends the confirm and unsubscribe links already mailed. Links mailed before signed tokens still work. `raster send` warns you if the page has none (readers can still use their mail program's button).
 
 ## From your own code
 

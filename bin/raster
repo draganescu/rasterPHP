@@ -526,6 +526,10 @@ switch ($command) {
 			echo "Would send \"$subject\" to ".count(newsletter::recipients($resume ? $sent_before : null))." subscriber(s)".($resume ? " who don't have it yet" : '')." via ".mail::destination()."\n";
 			exit(0);
 		}
+		if (!util::secret_lasts()) {
+			fwrite(STDERR, $paint('error', '31').": no key to sign each reader's unsubscribe link with. Set RASTER_SECRET, or send as a user who can read ".boot::$appname."/data/secret (the web server's)\n");
+			exit(1);
+		}
 		$issue = newsletter::send_issue($url, $html, $subject, $again);
 		if (!$issue) {
 			fwrite(STDERR, "$url was already sent. Use --again to send it again.\n");
@@ -807,6 +811,10 @@ function raster_send_languages($url, $options, $env, $root, $paint) {
 		if (isset($options['dry-run'])) {
 			echo "Would send \"$subject\" ($lang) to ".count(newsletter::recipients($resume ? $sent_before : null, $lang))." subscriber(s)".($resume ? " who don't have it yet" : '')." via ".mail::destination()."\n";
 			continue;
+		}
+		if (!util::secret_lasts()) {
+			fwrite(STDERR, $paint('error', '31').": no key to sign each reader's unsubscribe link with. Set RASTER_SECRET, or send as a user who can read ".boot::$appname."/data/secret (the web server's)\n");
+			return 1;
 		}
 		$issue = newsletter::send_issue($address, $html, $subject, $again, $lang);
 		if (!$issue) {

@@ -4,7 +4,8 @@
 // providing a view wrappers for often uses situations
 class util {
 
-	// the site's key for signing things (the form stamp): RASTER_SECRET, else
+	// the site's key for signing things (the form stamp, the newsletter's
+	// links): RASTER_SECRET, else
 	// data/secret, made by the first web request that needs it. '' when there
 	// is none to be had.
 	static $secret = null;
@@ -49,6 +50,15 @@ class util {
 			return self::$secret = '';
 		}
 		return self::$secret = $key;
+	}
+
+	// Whether secret() is a key that lasts: the site's own, the same in every
+	// process. The one a command makes for itself dies with it, so nothing
+	// checked later (a link in an email) can be signed with that.
+	static function secret_lasts() {
+		if (self::secret() === '') return false;
+		$env = getenv('RASTER_SECRET');
+		return ($env !== false && $env !== '') || PHP_SAPI !== 'cli' || is_readable(APPBASE.'data/secret');
 	}
 
 	// get the value from a key/value set passed in the url
