@@ -1313,7 +1313,8 @@ bundled model declares none of its types, and `lint` warns.
   - `print.newsletter.count`.
   - From code: `newsletter::subscribe($email, $name, $source)` does what the
     form does (and sends the confirmation) and returns `pending`,
-    `confirmed`, `already` or false. It looks the address up and stores it
+    `confirmed`, `already` or false (a bad address, or a site with no key,
+    below). It looks the address up and stores it
     in one transaction, so sign-ups at once leave one subscriber;
     inside another transaction it joins it. Confirming and unsubscribing
     read and write the subscriber under the same lock, so a sign-up at
@@ -1327,6 +1328,41 @@ bundled model declares none of its types, and `lint` warns.
     later it sends the same link again: every confirmation email sent still
     works. When it was sent is `subscriber.confirm_sent_at` (`schema
     --apply` adds it; until then a frozen database sends every time).
+  - **The links are signed, not stored.** A subscriber's confirm and
+    unsubscribe links carry one token, `<id>-<64 hex>`: an HMAC of their id
+    and address under the site's key (`newsletter::token($subscriber)`,
+    `RASTER_SECRET` or `data/secret`). Nothing of it is in the database
+    (`subscriber.token` is empty), so a copy of the database confirms and
+    unsubscribes nobody, and every email to a reader carries the same link.
+    A command that has no key of the site's (no `RASTER_SECRET`, and a
+    `data/secret` it can't read or that the site hasn't made yet) can make
+    no link: `raster send` refuses with an error, `send_issue()` throws,
+    and a sign-up made there is stored but its confirmation is not mailed
+    (logged): the site has the key, and mails the link when the address
+    signs up there again. A new key ends the links already mailed.
+  - **A site with no key at all** (no `RASTER_SECRET`, and a `data/secret`
+    the web server can't make, can't read, or that isn't a key) can
+    confirm nobody. With double opt-in, a sign-up in a web request is
+    then refused before anything is stored or mailed
+    (`newsletter::unconfirmable()`): the form comes again with what was
+    typed and the alert `try_again`, never `check_email`;
+    `newsletter::subscribe()` returns false; the error log says why.
+    Without double opt-in the address is subscribed as ever. `doctor`
+    reports it on a site whose views use the newsletter, a warning in
+    development and a failure in production: "this user can't read
+    data/secret (or it isn't a key) … and the newsletter takes no
+    sign-ups", or "No key for the newsletter's links: there is no
+    data/secret and <app>/data/ can't be written to".
+  - The rows `newsletter::recipients()` and `subscribers()` return are
+    `id`, `email`, `name` and `token`, the signed one (empty in a command
+    without the key), so `deliver($html, $subject, $row['email'],
+    $row['token'])` gives each reader their link.
+  - Links mailed by Raster 2.2.57 and earlier carry a random 40 hex token
+    that was kept as it was in `subscriber.token`. They still work: the
+    first time one is used its row keeps the token's sha256 instead, and
+    the link goes on working. Only a 40 hex token is compared with that
+    column, so a value read from the database is never a token. Signing
+    up again after unsubscribing empties it.
 - Alerts: `check_email`, `subscribed`, `confirmed`, `confirm_invalid`,
   `unsubscribed`, `unsubscribe_invalid`, `try_again`, `slow_down` (a post that
   looks like spam; see **Forms**).
@@ -2742,7 +2778,11 @@ of lists and filter pages come along; drafts and the editor don't.
     error in the site's code answers the call with its file and line
     instead of ending the server;
   - over HTTP: POST to `/mcp` with `Authorization: Bearer $RASTER_MCP_TOKEN`.
-    It's off until that token is set. Apache hands that header to PHP-FPM
+    It's off until that token is set, to 32 characters or more
+    (`openssl rand -hex 32`): whoever has it can do what an admin can, so a
+    shorter one counts as none (`mcp::TOKEN_MIN`), `/mcp` answers 404, and
+    `doctor` says the token is too short (a warning in development, a
+    failure in production). Apache hands that header to PHP-FPM
     only when told to: the shipped `.htaccess` copies it
     (`RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]`), and
     `doctor` reports a `.htaccess` without that line (`authorization`).
@@ -3038,7 +3078,7 @@ Set in `config/the_app.php` with `config::set('name')->to(value)`.
 | `languages`, `domain_language`, `language_cookie` | none, none, `lang` | the languages, the first the default; a host that is one language's; the cookie template-only translation remembers the choice in |
 | `page_cache`, `page_cache_ttl`, `page_cache_skip` | on in production, 3600, none | |
 | `asset_versions` | true | false leaves theme asset URLs as they are written |
-| `mcp_token` | none | same as `RASTER_MCP_TOKEN` |
+| `mcp_token` | none | same as `RASTER_MCP_TOKEN`: 32 characters or more, a shorter one counts as none |
 | `mcp_write_views` | false | lets MCP over HTTP write templates, theme files, dictionaries and the languages setting (`write_view`, `write_asset`, `write_strings`, `set_languages`); over stdio it always can |
 | `api_system_models` | `cms` | system models reachable at `/api`, for what their `api()` lists |
 | `api_blocked` | `mcp`, `api` | models never reachable at `/api`; setting it replaces the list, so keep those two in it |
@@ -3058,8 +3098,8 @@ Environment variables: `RASTER_ENV`, `RASTER_URL`, `RASTER_DB`,
 site's key, below), `NO_COLOR` (plain command-line output). They win over
 the settings above.
 
-`RASTER_SECRET` is the site's key for signing form stamps (not a setting, so
-`describe` never shows it). Without it the first web request that needs a
+`RASTER_SECRET` is the site's key for signing form stamps and the
+newsletter's links (not a setting, so `describe` never shows it). Without it the first web request that needs a
 key makes `data/secret` (64 hex characters, mode 0600), and the site keeps
 using that file. The command line (`raster render`, a script) never makes
 it: a file made by a command would belong to that command's user, and
@@ -3072,7 +3112,10 @@ isn't a key, turns the stamp off and logs a warning on every request.
 read the file or it isn't a key, so run it as the web server's user to be
 sure. Delete the file and let the site make it again, or set
 `RASTER_SECRET`. Changing the key makes the forms already shown fail their
-stamp check, so people with a page open send it again.
+stamp check, so people with a page open send it again. It also ends the
+newsletter's confirm and unsubscribe links already mailed (see **Bundled
+models**, newsletter), so keep the key: when a site moves, take
+`data/secret` or `RASTER_SECRET` along.
 
 ## Checklist for a change
 
@@ -3130,8 +3173,12 @@ stamp check, so people with a page open send it again.
   missing": each table with the columns `schema` lists in
   `missing_translations`, translations such as `headline__ro` and
   `saved_lang`: a warning in development, a failure in production, fixed
-  by `schema --apply`), and, in production, one address that sent one form many different
-  emails today (many people share it), the site address, mail, tokens,
+  by `schema --apply`), accounts that still have a Raster 1.x password
+  hash ("N account(s) still have a Raster 1.x password hash (md5)": an
+  unsalted md5, replaced when that person next logs in, or by a new
+  password from `raster user <login> --password=-`), an MCP token under 32 characters (MCP over
+  HTTP is off), and, in production, one address that sent one form many different
+  emails today (many people share it), the site address, mail,
   whether PHP shows errors (`display_errors`) and whether PHP takes the
   editor's pictures: it warns when `upload_max_filesize` is below 12M or
   `post_max_size` below 13M (`cms_editor::UPLOAD_MB` and the rest of the

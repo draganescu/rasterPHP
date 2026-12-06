@@ -75,9 +75,48 @@ class newsletter
 		return !R::getRedBean()->isFrozen() || array_key_exists('confirm_sent_at', cms_store::columns('subscriber'));
 	}
 
+	// The token in a subscriber's links (confirm, unsubscribe): their id and
+	// an HMAC of it and their address under the site's key (util::secret()).
+	// Nothing is stored, so a copy of the database holds no link, and the
+	// same link can be made again for every email. '' when there is no key
+	// that lasts (a command that can't read data/secret): no link then.
+	// $subscriber: a row or a bean with id and email.
+	static function token($subscriber) {
+		if (!util::secret_lasts()) return '';
+		$id = (int)$subscriber['id'];
+		return $id.'-'.hash_hmac('sha256', 'newsletter|'.$id.'|'.strtolower((string)$subscriber['email']), util::secret());
+	}
+
+	// The subscriber a link's token is for, or null. Two kinds of token:
+	// - "<id>-<64 hex>", signed (token()): checked against the key.
+	// - 40 hex, random, from a Raster that kept it as it was in
+	//   subscriber.token: the emails it sent still work. The first use
+	//   replaces the stored token with its sha256, so what is left in the
+	//   database opens nothing. Only a 40 hex token is ever compared with
+	//   the column, raw or hashed, so a stored hash (64 hex) shown as a
+	//   token matches nothing.
 	static function find_by_token($token) {
-		if (!is_string($token) || !preg_match('/^[a-f0-9]{40}$/', $token) || !self::table_ready()) return null;
-		return R::findOne('subscriber', ' token = ? ', array($token));
+		if (!is_string($token) || !self::table_ready()) return null;
+		if (preg_match('/^([1-9][0-9]{0,17})-[a-f0-9]{64}$/', $token, $m)) {
+			$subscriber = R::findOne('subscriber', ' id = ? ', array((int)$m[1]));
+			$own = $subscriber ? self::token($subscriber) : '';
+			return $own !== '' && hash_equals($own, $token) ? $subscriber : null;
+		}
+		if (!preg_match('/^[a-f0-9]{40}$/', $token)) return null;
+		$hash = hash('sha256', $token);
+		$subscriber = R::findOne('subscriber', ' token = ? ', array($hash));
+		if ($subscriber) return hash_equals((string)$subscriber->token, $hash) ? $subscriber : null;
+		$subscriber = R::findOne('subscriber', ' token = ? ', array($token));
+		if (!$subscriber || !hash_equals((string)$subscriber->token, $token)) return null;
+		// only the token is written, and only while it is still the raw one,
+		// so a sign-up or a confirmation at the same moment keeps its change
+		try {
+			database::instance('newsletter')->hash_token($hash, (int)$subscriber->id, $token);
+			return R::load('subscriber', (int)$subscriber->id);
+		} catch (Exception $e) {
+			log::warning('newsletter: an old link\'s token was not hashed: '.$e->getMessage());
+			return $subscriber;
+		}
 	}
 
 	// fields: email, name (optional)
@@ -88,6 +127,10 @@ class newsletter
 		if ($reasons = validation_spam::holds($v->suspect(array()))) return $v->hold($reasons);
 		$status = self::subscribe(util::post('email'), util::post('name'), '/'.ltrim(strtok((string)config::get('uri_string'), '?'), '/'));
 		if ($status === false) {
+			// no key, no link to confirm with (subscribe() logged it): the
+			// form again with try_again, never "check your email" for a
+			// mail that can't be sent
+			if (self::unconfirmable()) return $v->hold(array());
 			$v->raise('email_invalid');
 			return template::instance()->form_state();
 		}
@@ -97,17 +140,31 @@ class newsletter
 		return false;
 	}
 
+	// Whether a sign-up here would wait for a confirmation that can't be
+	// mailed: double opt-in, in a web request, on a site with no key to
+	// sign the link with (util::secret(): data/secret can't be made or
+	// read, and there is no RASTER_SECRET). A command is another matter:
+	// it may lack the key the site has, and what it stores the site confirms.
+	static function unconfirmable() {
+		return PHP_SAPI !== 'cli' && config::get('newsletter_double_opt_in', true) && !util::secret_lasts();
+	}
+
 	// Subscribes an address from anywhere (a form, another model, a
 	// listener). Returns 'pending', 'confirmed', 'already' or false for a
-	// bad address. The address is looked up and stored in one transaction,
-	// so on SQLite two sign-ups at once leave one subscriber. Signing up
-	// again while pending keeps the token, so every link sent still works.
+	// bad address, and false, storing nothing, when the sign-up could never
+	// be confirmed (unconfirmable(), logged). The address is looked up and stored in one transaction,
+	// so on SQLite two sign-ups at once leave one subscriber. Links are
+	// signed, not stored (token()), so every link sent still works.
 	// newsletter.subscribed waits for the commit (also inside someone
 	// else's transaction), and the confirmation email is sent by its
 	// listener, confirmation_mail.
 	static function subscribe($email, $name = '', $source = '') {
 		$email = strtolower(trim((string)$email));
 		if (!filter_var($email, FILTER_VALIDATE_EMAIL)) return false;
+		if (self::unconfirmable()) {
+			log::error('Newsletter sign-up refused: the site has no key to sign the confirmation link with. Set RASTER_SECRET, or let the web server make and read data/secret (raster doctor)');
+			return false;
+		}
 		self::connect();
 		$double = config::get('newsletter_double_opt_in', true);
 		return cms_records::transaction(function () use ($email, $name, $source, $double) {
@@ -123,9 +180,11 @@ class newsletter
 				if (i18n::enabled() && (!R::getRedBean()->isFrozen() || array_key_exists('lang', cms_store::columns('subscriber')))) $subscriber->lang = i18n::current();
 			}
 			$subscriber->name = trim((string)$name);
-			if ($subscriber->status !== 'pending' || !$subscriber->token) {
-				$subscriber->token = bin2hex(random_bytes(20));
-				// a new link is mailed whenever it was asked for
+			if ($subscriber->status !== 'pending') {
+				// nothing is kept for the links (token()); a token an older
+				// Raster stored ends here, where it used to be replaced
+				$subscriber->token = '';
+				// the link is mailed whenever it was asked for
 				if (self::stamps_confirmations()) $subscriber->confirm_sent_at = null;
 			}
 			$subscriber->source = (string)$source;
@@ -147,6 +206,10 @@ class newsletter
 	function confirmation_mail($subscribed) {
 		if (!is_array($subscribed) || !isset($subscribed['email'], $subscribed['status']) || $subscribed['status'] !== 'pending') return null;
 		self::connect();
+		if (!util::secret_lasts()) {
+			log::error('Newsletter confirmation email not sent: no key to sign its link with. Set RASTER_SECRET, or run as a user who can read data/secret');
+			return null;
+		}
 		// through the site's the_mail, when it has one
 		$mail = controller::model_class('mail');
 		$subscriber = self::claim_confirmation(strtolower(trim((string)$subscribed['email'])), $mail);
@@ -155,7 +218,7 @@ class newsletter
 		$lang = i18n::of($subscriber);
 		$sent = $mail::in_language($lang, function () use ($mail, $subscriber, $lang) {
 			return $mail::send_view('_email/newsletter_confirm', $subscriber->email, array(
-				'confirm_url' => util::url(config::get('newsletter_confirm_page', 'newsletter-confirm'), array('token' => $subscriber->token)),
+				'confirm_url' => util::url(config::get('newsletter_confirm_page', 'newsletter-confirm'), array('token' => self::token($subscriber))),
 				'name' => (string)$subscriber->name,
 			), array(), $lang);
 		});
@@ -172,7 +235,7 @@ class newsletter
 	protected static function claim_confirmation($email, $mail) {
 		$claim = function ($locked) use ($email, $mail) {
 			$subscriber = self::table_ready() ? R::findOne('subscriber', ' email = ? ', array($email)) : null;
-			if (!$subscriber || $subscriber->status !== 'pending' || !$subscriber->token) return null;
+			if (!$subscriber || $subscriber->status !== 'pending') return null;
 			if (!$locked || !self::stamps_confirmations()) return $subscriber;
 			if ($mail::sent_lately($subscriber->confirm_sent_at)) return null;
 			$subscriber->confirm_sent_at = R::isoDateTime();
@@ -268,7 +331,14 @@ class newsletter
 	// the confirmed subscribers, as rows (sql/confirmed_subscribers.sql)
 	static function subscribers() {
 		self::connect();
-		return self::table_ready() ? database::instance('newsletter')->confirmed_subscribers() : array();
+		return self::table_ready() ? self::with_tokens(database::instance('newsletter')->confirmed_subscribers()) : array();
+	}
+
+	// subscriber rows with each one's token (token()) for their links, as
+	// the rows had it when it was a column: deliver() takes it
+	protected static function with_tokens($rows) {
+		foreach ($rows as $n => $row) $rows[$n]['token'] = self::token($row);
+		return $rows;
 	}
 
 	// the latest issue sent from this URL, or null
@@ -279,7 +349,8 @@ class newsletter
 	}
 
 	// the confirmed subscribers an issue has not reached yet (all of them for
-	// null), as rows (sql/unreached_subscribers.sql). $lang: on a
+	// null), as rows of id, email, name and token, the one their links
+	// carry (sql/unreached_subscribers.sql). $lang: on a
 	// multilingual site, only those who read that language (i18n::of: a
 	// subscriber with none reads the default); null, or off, all of them
 	// (#200).
@@ -287,7 +358,7 @@ class newsletter
 		if ($lang !== null && i18n::enabled()) return self::reading($issue, (string)$lang);
 		if (!$issue || !$issue->id || !cms_store::table_exists('newsletterdelivery')) return self::subscribers();
 		if (!self::table_ready()) return array();
-		return database::instance('newsletter')->unreached_subscribers((int)$issue->id);
+		return self::with_tokens(database::instance('newsletter')->unreached_subscribers((int)$issue->id));
 	}
 
 	// recipients() of those who read $lang, with the rows' usual keys. A
@@ -307,7 +378,7 @@ class newsletter
 			unset($row['lang']);
 			$found[] = $row;
 		}
-		return $found;
+		return self::with_tokens($found);
 	}
 
 	// Sends a prepared issue (see prepare_issue) to the confirmed subscribers
@@ -324,6 +395,8 @@ class newsletter
 	// of the page as $url (ro/news), so each language is sent once.
 	static function send_issue($url, $html, $subject, $again = false, $lang = null) {
 		self::connect();
+		// each reader's unsubscribe link is signed with the site's key
+		if (!util::secret_lasts()) throw new RuntimeException('No key to sign the unsubscribe links with: set RASTER_SECRET, or send as a user who can read data/secret');
 		self::$sent = 0;
 		self::$failures = array();
 		// the tables as `raster schema --apply` makes them, also on a frozen
@@ -392,6 +465,7 @@ class newsletter
 	}
 
 	// sends a prepared issue to one address; returns true when handed over.
+	// $token: the reader's, from token(); '' for a test send to someone else.
 	// $lang (a multilingual site's): the unsubscribe link is that language's page.
 	static function deliver($html, $subject, $email, $token, $lang = null) {
 		$link = function () use ($token) {

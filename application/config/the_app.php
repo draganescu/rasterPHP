@@ -4,9 +4,10 @@
 // The theme is the folder in application/views that holds the site's views.
 // config::set('theme')->to('default');
 
-// Token for the MCP endpoint at /mcp. The endpoint is off while this is empty.
+// Token for the MCP endpoint at /mcp. The endpoint is off while this is empty
+// or shorter than 32 characters (openssl rand -hex 32 makes one).
 // Prefer the RASTER_MCP_TOKEN environment variable over committing a token.
-// config::set('mcp_token')->to('a-long-random-string');
+// config::set('mcp_token')->to('32-or-more-random-characters-here');
 
 // In development a view with template errors shows the errors instead of
 // the page. Set to false to render anyway.

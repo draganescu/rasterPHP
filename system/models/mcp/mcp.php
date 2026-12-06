@@ -10,13 +10,17 @@ require_once BASE.'models/cms/cms.php';
 * fields a human editor sees, and can only write those.
 *
 * Two transports:
-* - HTTP at /mcp (JSON-RPC over POST). Off unless a token is configured:
+* - HTTP at /mcp (JSON-RPC over POST). Off unless a token of 32 characters
+*   or more is configured:
 *     config::set('mcp_token')->to('...')  or  RASTER_MCP_TOKEN=...
 *   Clients send it as "Authorization: Bearer <token>".
 * - stdio: `php bin/raster mcp`, for agents running on the same machine.
 */
 class mcp
 {
+	// the fewest characters a token for /mcp has
+	const TOKEN_MIN = 32;
+
 	static $protocol_versions = array('2025-06-18', '2025-03-26', '2024-11-05');
 
 	// ##HTTP transport, bound to the finding_route event
@@ -28,7 +32,7 @@ class mcp
 
 		$token = mcp::token();
 		if ($token === '') {
-			$this->http_reply(404, array('error' => 'The MCP endpoint is disabled. Set mcp_token in application/config/the_app.php or RASTER_MCP_TOKEN.'));
+			$this->http_reply(404, array('error' => 'The MCP endpoint is disabled. Set mcp_token in application/config/the_app.php or RASTER_MCP_TOKEN, to '.self::TOKEN_MIN.' characters or more.'));
 		}
 		$bearer = mcp::bearer($_SERVER);
 		if ($bearer === '' || !hash_equals($token, $bearer)) {
@@ -78,7 +82,16 @@ class mcp
 		exit;
 	}
 
+	// The token /mcp asks for, or '' when MCP over HTTP is off: no token, or
+	// one shorter than TOKEN_MIN. Whoever has it can do what an admin can,
+	// and a short one can be guessed by trying, so it counts as none.
 	static function token() {
+		$token = self::configured();
+		return strlen($token) < self::TOKEN_MIN ? '' : $token;
+	}
+
+	// the token as it was set, whatever its length (doctor reports a short one)
+	static function configured() {
 		$token = getenv('RASTER_MCP_TOKEN');
 		if (!$token) $token = config::get('mcp_token');
 		return is_string($token) ? trim($token) : '';

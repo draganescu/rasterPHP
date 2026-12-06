@@ -153,7 +153,7 @@ Set with `config::set('name')->to(value)` in `config/the_app.php`.
 | `page_cache_ttl` | `3600` | seconds |
 | `page_cache_skip` | none | path patterns |
 | `export_skip` | none | paths or `#regex#` patterns left out of `raster export` |
-| `mcp_token` | none | turns on MCP over HTTP (same as `RASTER_MCP_TOKEN`) |
+| `mcp_token` | none | turns on MCP over HTTP (same as `RASTER_MCP_TOKEN`); 32 characters or more, a shorter one counts as none |
 | `mcp_write_views` | `false` | lets MCP over HTTP rewrite templates, theme files, dictionaries and the languages setting (`write_view`, `write_asset`, `write_strings`, `set_languages`) |
 | `api_system_models` | `cms` | bundled models reachable at `/api`, for what their `api()` lists |
 | `api_blocked` | `mcp`, `api` | models never reachable at `/api`. Setting it replaces the list, so keep `mcp` and `api` in it: `array('mcp', 'api', 'billing')` |
@@ -171,7 +171,7 @@ Environment variables win over the settings above. Set them in your server's con
 | `RASTER_APP` | the app folder, `application` by default |
 | `RASTER_MAIL` | the mail transport: `log://`, `mail://`, `smtp://…`, `smtps://…` |
 | `RASTER_MAIL_FROM` | the sender, e.g. `My Site <hello@example.com>` |
-| `RASTER_MCP_TOKEN` | turns on MCP over HTTP; clients must send this token |
-| `RASTER_SECRET` | the site's key for signing form stamps. Without it the site makes `application/data/secret` (mode 0600) the first time a web request needs one; a command (`raster render`, a script) never makes it, since the web server's user might not be able to read a file it made, and signs with a key of its own instead. Set it when several servers share a site, so all of them sign and check with one key. Changing it makes forms already open send their stamp again |
+| `RASTER_MCP_TOKEN` | turns on MCP over HTTP; clients must send this token. 32 characters or more: a shorter one counts as none |
+| `RASTER_SECRET` | the site's key for signing form stamps and the newsletter's confirm and unsubscribe links (a new key ends the links already mailed). Without it the site makes `application/data/secret` (mode 0600) the first time a web request needs one; a command (`raster render`, a script) never makes it, since the web server's user might not be able to read a file it made, and signs with a key of its own instead. Set it when several servers share a site, so all of them sign and check with one key. Changing it makes forms already open send their stamp again |
 | `NO_COLOR` | plain command-line output, without colours |
 | `RASTER_REPO` | the GitHub repository `raster update` downloads from (default `draganescu/rasterPHP`), for forks |
