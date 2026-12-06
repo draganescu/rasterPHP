@@ -9,8 +9,11 @@ class util {
 	// data/secret, made by the first web request that needs it. '' when there
 	// is none to be had.
 	static $secret = null;
+	// true while $secret is a key a command made for itself (below)
+	static $throwaway = false;
 	static function secret() {
 		if (self::$secret !== null) return self::$secret;
+		self::$throwaway = false;
 		$env = getenv('RASTER_SECRET');
 		if ($env !== false && $env !== '') return self::$secret = $env;
 		$file = APPBASE.'data/secret';
@@ -18,7 +21,10 @@ class util {
 		// user, mode 0600, and PHP-FPM, running as another, could never read
 		// it: the stamp would be off for good. So the command line signs with
 		// a key of its own, for this process only, and the site makes the file.
-		if (PHP_SAPI === 'cli' && !(is_file($file) && is_readable($file))) return self::$secret = bin2hex(random_bytes(32));
+		if (PHP_SAPI === 'cli' && !(is_file($file) && is_readable($file))) {
+			self::$throwaway = true;
+			return self::$secret = bin2hex(random_bytes(32));
+		}
 		if (!is_file($file)) {
 			if (!is_dir(dirname($file))) @mkdir(dirname($file), 0775, true);
 			// 'x' fails when the file exists, so two first requests can't
@@ -56,9 +62,7 @@ class util {
 	// process. The one a command makes for itself dies with it, so nothing
 	// checked later (a link in an email) can be signed with that.
 	static function secret_lasts() {
-		if (self::secret() === '') return false;
-		$env = getenv('RASTER_SECRET');
-		return ($env !== false && $env !== '') || PHP_SAPI !== 'cli' || is_readable(APPBASE.'data/secret');
+		return self::secret() !== '' && !self::$throwaway;
 	}
 
 	// get the value from a key/value set passed in the url

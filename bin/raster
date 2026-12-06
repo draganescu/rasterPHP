@@ -526,10 +526,7 @@ switch ($command) {
 			echo "Would send \"$subject\" to ".count(newsletter::recipients($resume ? $sent_before : null))." subscriber(s)".($resume ? " who don't have it yet" : '')." via ".mail::destination()."\n";
 			exit(0);
 		}
-		if (!util::secret_lasts()) {
-			fwrite(STDERR, $paint('error', '31').": no key to sign each reader's unsubscribe link with. Set RASTER_SECRET, or send as a user who can read ".boot::$appname."/data/secret (the web server's)\n");
-			exit(1);
-		}
+		if (!raster_send_key($paint)) exit(1);
 		$issue = newsletter::send_issue($url, $html, $subject, $again);
 		if (!$issue) {
 			fwrite(STDERR, "$url was already sent. Use --again to send it again.\n");
@@ -738,6 +735,14 @@ switch ($command) {
 		exit($command === 'help' ? 0 : 2);
 }
 
+// whether `raster send` has the site's key to sign each reader's
+// unsubscribe link with (newsletter::token()); says so when it hasn't
+function raster_send_key($paint) {
+	if (util::secret_lasts()) return true;
+	fwrite(STDERR, $paint('error', '31').": no key to sign each reader's unsubscribe link with. Set RASTER_SECRET, or send as a user who can read ".boot::$appname."/data/secret (the web server's)\n");
+	return false;
+}
+
 // `raster send` on a multilingual site: the page rendered in each language
 // (the default at $url, the others under their prefix, ro/news), each sent
 // to the subscribers who read that language as an issue of its own, keyed
@@ -812,10 +817,7 @@ function raster_send_languages($url, $options, $env, $root, $paint) {
 			echo "Would send \"$subject\" ($lang) to ".count(newsletter::recipients($resume ? $sent_before : null, $lang))." subscriber(s)".($resume ? " who don't have it yet" : '')." via ".mail::destination()."\n";
 			continue;
 		}
-		if (!util::secret_lasts()) {
-			fwrite(STDERR, $paint('error', '31').": no key to sign each reader's unsubscribe link with. Set RASTER_SECRET, or send as a user who can read ".boot::$appname."/data/secret (the web server's)\n");
-			return 1;
-		}
+		if (!raster_send_key($paint)) return 1;
 		$issue = newsletter::send_issue($address, $html, $subject, $again, $lang);
 		if (!$issue) {
 			fwrite(STDERR, "$address was already sent. Use --again to send it again.\n");

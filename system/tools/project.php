@@ -546,9 +546,10 @@ class raster_project
 		}
 
 		// a token for /mcp too short to be one: mcp::token() takes it as none
-		$token = mcp::configured();
-		if ($token !== '' && strlen($token) < mcp::TOKEN_MIN) {
-			$add($environment === 'production' ? 'fail' : 'warn', 'The MCP token is too short, so MCP over HTTP is off', 'A token under '.mcp::TOKEN_MIN." characters could be guessed, so it counts as none and /mcp answers 404.\nSet RASTER_MCP_TOKEN (or config mcp_token) to ".mcp::TOKEN_MIN.' random characters or more: openssl rand -hex 32');
+		// what is a failure on the live site and a warning while it is built
+		$level = $environment === 'production' ? 'fail' : 'warn';
+		if (mcp::configured() !== '' && mcp::token() === '') {
+			$add($level, 'The MCP token is too short, so MCP over HTTP is off', 'A token under '.mcp::TOKEN_MIN." characters could be guessed, so it counts as none and /mcp answers 404.\nSet RASTER_MCP_TOKEN (or config mcp_token) to ".mcp::TOKEN_MIN.' random characters or more: openssl rand -hex 32');
 		}
 
 		// the key form stamps and the newsletter's links are signed with: a
@@ -558,14 +559,15 @@ class raster_project
 		// a site whose views use the newsletter needs the key: without one
 		// it takes no sign-up (double opt-in) and no link confirms or unsubscribes
 		$newsletter = controller::uses('newsletter');
+		$no_env = (string)getenv('RASTER_SECRET') === '';
 		$letters = "The newsletter signs its links with the key: without one the sign-up form answers try_again and stores nothing, and no link confirms or unsubscribes";
-		if ((string)getenv('RASTER_SECRET') === '' && file_exists($secret) && (!is_readable($secret) || !preg_match('/^[0-9a-f]{64}$/', trim((string)@file_get_contents($secret))))) {
+		if ($no_env && file_exists($secret) && (!is_readable($secret) || !preg_match('/^[0-9a-f]{64}$/', trim((string)@file_get_contents($secret))))) {
 			// doctor runs as whoever typed it, maybe not the web server's
 			// user, so it can only say what this user sees
-			$add($newsletter && $environment === 'production' ? 'fail' : 'warn', "this user can't read data/secret (or it isn't a key); if the web server can't either, the spam stamp is off".($newsletter ? ' and the newsletter takes no sign-ups' : ''), ($newsletter ? $letters."\n" : '')."Delete it and let the site make it again, or set RASTER_SECRET.\nA new key ends the newsletter links already mailed, and without the key this user can't send an issue (`raster send`)");
-		} elseif ($newsletter && (string)getenv('RASTER_SECRET') === '' && !file_exists($secret) && !(is_dir(dirname($secret)) && is_writable(dirname($secret)))) {
+			$add($newsletter ? $level : 'warn', "this user can't read data/secret (or it isn't a key); if the web server can't either, the spam stamp is off".($newsletter ? ' and the newsletter takes no sign-ups' : ''), ($newsletter ? $letters."\n" : '')."Delete it and let the site make it again, or set RASTER_SECRET.\nA new key ends the newsletter links already mailed, and without the key this user can't send an issue (`raster send`)");
+		} elseif ($newsletter && $no_env && !file_exists($secret) && !(is_dir(dirname($secret)) && is_writable(dirname($secret)))) {
 			// no file yet and nowhere to make one
-			$add($environment === 'production' ? 'fail' : 'warn', 'No key for the newsletter\'s links: there is no data/secret and '.$app.'/data/ can\'t be written to', $letters."\nMake $app/data/ writable for the web server, which makes data/secret at the next request, or set RASTER_SECRET");
+			$add($level, 'No key for the newsletter\'s links: there is no data/secret and '.$app.'/data/ can\'t be written to', $letters."\nMake $app/data/ writable for the web server, which makes data/secret at the next request, or set RASTER_SECRET");
 		}
 
 		// deprecations, minus the ones config allow_deprecated says are on purpose

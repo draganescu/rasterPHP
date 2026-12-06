@@ -19,6 +19,8 @@ putenv("RASTER_DB=$db");
 putenv("RASTER_MAIL=log://$maildir");
 putenv('RASTER_ENV=development');
 putenv('RASTER_SECRET=test-secret');
+// the token the suite's servers take for /mcp: 32 characters or more, as mcp::token() asks
+const MCP_TEST_TOKEN = 'test-token-of-32-characters-or-more';
 
 require_once $root.'/system/boot.php';
 boot::$appname = 'application';
@@ -551,7 +553,7 @@ test('required emails come from the model', function () {
 
 $port = free_port();
 $base = "http://127.0.0.1:$port";
-$server = proc_open(php_argv('-S', "127.0.0.1:$port", "$root/index.php"), array(1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes, $root, array('RASTER_DB' => $db, 'RASTER_MCP_TOKEN' => 'test-token-of-32-characters-or-more', 'RASTER_MAIL' => "log://$maildir", 'RASTER_SECRET' => 'test-secret', 'PATH' => getenv('PATH')));
+$server = proc_open(php_argv('-S', "127.0.0.1:$port", "$root/index.php"), array(1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes, $root, array('RASTER_DB' => $db, 'RASTER_MCP_TOKEN' => MCP_TEST_TOKEN, 'RASTER_MAIL' => "log://$maildir", 'RASTER_SECRET' => 'test-secret', 'PATH' => getenv('PATH')));
 register_shutdown_function(function () use ($server, $db, $maildir) {
 	proc_terminate($server); proc_close($server);
 	array_map('unlink', glob("$db*") ?: array());
@@ -573,7 +575,7 @@ function http($method, $url, $body = null, $headers = array()) {
 }
 function mcp_call($name, $arguments = array()) {
 	global $base;
-	list($status, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $name, 'arguments' => $arguments))), array('Authorization: Bearer test-token-of-32-characters-or-more', 'Content-Type: application/json'));
+	list($status, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $name, 'arguments' => $arguments))), array('Authorization: Bearer '.MCP_TEST_TOKEN, 'Content-Type: application/json'));
 	same(200, $status, 'mcp status');
 	$response = json_decode($body, true);
 	return $response['result'];
@@ -820,30 +822,20 @@ test('a token for /mcp under 32 characters turns MCP over HTTP off, and doctor s
 		config::set('mcp_token')->to(null);
 	}
 	// over HTTP: a short token is no token (404), even for whoever knows it
-	$server = function ($token) use ($root, $db) {
-		$port = free_port();
-		$process = proc_open(php_argv('-S', "127.0.0.1:$port", "$root/index.php"), array(1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes, $root, array('RASTER_DB' => $db, 'RASTER_MCP_TOKEN' => $token, 'RASTER_SECRET' => 'test-secret', 'PATH' => getenv('PATH')));
-		for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++) usleep(100000);
-		return array($process, "http://127.0.0.1:$port");
-	};
 	$ping = json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'ping'));
 	foreach (array(str_repeat('s', 31) => 404, str_repeat('s', 32) => 200) as $token => $expected) {
-		list($process, $url) = $server($token);
-		try {
-			list($status, $body) = http('POST', "$url/mcp", $ping, array("Authorization: Bearer $token", 'Content-Type: application/json'));
-			same($expected, $status, strlen($token).' characters: '.$body);
-			if ($expected === 404) check(strpos($body, '32 characters or more') !== false, $body);
-			else same(401, http('POST', "$url/mcp", $ping, array('Authorization: Bearer '.substr($token, 0, 31)))[0], 'a wrong token:');
-		} finally {
-			proc_terminate($process); proc_close($process);
-		}
+		list($url) = b_server(array('RASTER_DB' => $db, 'RASTER_MCP_TOKEN' => $token));
+		list($status, $body) = http('POST', "$url/mcp", $ping, array("Authorization: Bearer $token", 'Content-Type: application/json'));
+		same($expected, $status, strlen($token).' characters: '.$body);
+		if ($expected === 404) check(strpos($body, '32 characters or more') !== false, $body);
+		else same(401, http('POST', "$url/mcp", $ping, array('Authorization: Bearer '.substr($token, 0, 31)))[0], 'a wrong token:');
 	}
 });
 test('mcp initialize and tools', function () use ($base) {
-	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => array('protocolVersion' => '2025-06-18'))), array('Authorization: Bearer test-token-of-32-characters-or-more'));
+	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => array('protocolVersion' => '2025-06-18'))), array('Authorization: Bearer '.MCP_TEST_TOKEN));
 	$r = json_decode($body, true);
 	same('2025-06-18', $r['result']['protocolVersion']);
-	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list')), array('Authorization: Bearer test-token-of-32-characters-or-more'));
+	list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list')), array('Authorization: Bearer '.MCP_TEST_TOKEN));
 	check(count(json_decode($body, true)['result']['tools']) >= 10);
 });
 test('mcp edits pages with revisions', function () use ($base) {
@@ -1043,10 +1035,10 @@ test('a malformed MCP message is answered and the stdio server goes on (#134)', 
 	same(trim(file_get_contents($root.'/system/VERSION')), $answers[7]['result']['serverInfo']['version']);
 });
 test('a malformed MCP message over HTTP gets JSON-RPC errors (#134)', function () use ($base) {
-	list($status, $body) = http('POST', "$base/mcp", '[1,2]', array('Authorization: Bearer test-token-of-32-characters-or-more', 'Content-Type: application/json'));
+	list($status, $body) = http('POST', "$base/mcp", '[1,2]', array('Authorization: Bearer '.MCP_TEST_TOKEN, 'Content-Type: application/json'));
 	same(200, $status, $body);
 	same(array(-32600, -32600), array_map(function ($a) { return $a['error']['code']; }, json_decode($body, true)));
-	list($status, $body) = http('POST', "$base/mcp", '{"jsonrpc":"2.0","id":1,"method":{"a":1}}', array('Authorization: Bearer test-token-of-32-characters-or-more'));
+	list($status, $body) = http('POST', "$base/mcp", '{"jsonrpc":"2.0","id":1,"method":{"a":1}}', array('Authorization: Bearer '.MCP_TEST_TOKEN));
 	same(-32600, json_decode($body, true)['error']['code'], $body);
 });
 test('MCP over HTTP finds the token where Apache and PHP-FPM put it (#106)', function () {
@@ -3328,9 +3320,8 @@ test('a site with no key takes no newsletter sign-up: the form again with try_ag
 		file_put_contents($file, str_repeat('ab', 32));
 		same(array(), $doctor('production'), 'a key:');
 		// the form's stamp, signed with this site's key as the page would
-		$shown = time() - 60;
-		$stamp = $shown.'.'.hash_hmac('sha256', 'raster_ts|'.$shown, str_repeat('ab', 32));
-		list($status, , $headers) = form_post("$url/about", array('raster_form' => 'newsletter.signup', 'email' => 'key-web@example.com', 'raster_ts' => $stamp));
+		util::$secret = null;
+		list($status, , $headers) = form_post("$url/about", array('raster_form' => 'newsletter.signup', 'email' => 'key-web@example.com', 'raster_ts' => validation_spam::stamp(time() - 60)));
 		same(303, $status);
 		check(strpos(location($headers), 'done=check_email') !== false, location($headers));
 		same(1, $count('key-web@example.com'));
@@ -9432,7 +9423,7 @@ test('P1.B: /ro/api and /ro/mcp answer as /api and /mcp, and /ro/ forms pass the
 		same(200, $status);
 		same(http('GET', "$base/api/site/year")[1], $body);
 		same(404, http('GET', "$base/ro/api/welcome/hello")[0]);
-		list($status, $body) = http('POST', "$base/ro/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list')), array('Authorization: Bearer test-token-of-32-characters-or-more', 'Content-Type: application/json'));
+		list($status, $body) = http('POST', "$base/ro/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list')), array('Authorization: Bearer '.MCP_TEST_TOKEN, 'Content-Type: application/json'));
 		same(200, $status);
 		check(strpos($body, '"describe"') !== false, $body);
 		same(401, http('POST', "$base/ro/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list')), array('Content-Type: application/json'))[0], 'no token');
@@ -10626,18 +10617,18 @@ test('P2.C: read_asset and write_asset: a theme\'s CSS, JS and SVG, with write_v
 			}
 		});
 		// over HTTP, reading is offered and writing waits for mcp_write_views
-		list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list')), array('Authorization: Bearer test-token-of-32-characters-or-more'));
+		list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list')), array('Authorization: Bearer '.MCP_TEST_TOKEN));
 		$names = array_column(json_decode($body, true)['result']['tools'], 'name');
 		check(in_array('read_asset', $names, true) && !in_array('write_asset', $names, true), json_encode($names));
 		// so do the tools that write the dictionaries and the config
 		check(in_array('read_strings', $names, true) && in_array('translation_status', $names, true), 'reading is offered');
 		check(!in_array('write_strings', $names, true) && !in_array('set_languages', $names, true), 'writing files waits for mcp_write_views');
 		foreach (array(array('set_languages', array('languages' => array('en', 'ro'))), array('write_strings', array('file' => 'zzp2c', 'lang' => 'en', 'strings' => array('a' => 'b')))) as $call) {
-			list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $call[0], 'arguments' => $call[1]))), array('Authorization: Bearer test-token-of-32-characters-or-more'));
+			list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => $call[0], 'arguments' => $call[1]))), array('Authorization: Bearer '.MCP_TEST_TOKEN));
 			same(-32602, json_decode($body, true)['error']['code'], $call[0]);
 		}
 		check(strpos(file_get_contents(APPBASE.'config/the_app.php'), "'multilingual'") === false, 'the config is untouched');
-		list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'write_asset', 'arguments' => array('path' => 'style.css', 'content' => 'x')))), array('Authorization: Bearer test-token-of-32-characters-or-more'));
+		list(, $body) = http('POST', "$base/mcp", json_encode(array('jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => array('name' => 'write_asset', 'arguments' => array('path' => 'style.css', 'content' => 'x')))), array('Authorization: Bearer '.MCP_TEST_TOKEN));
 		same(-32602, json_decode($body, true)['error']['code']);
 		same(strlen($kept) + 21, strlen(file_get_contents($css)));
 		check(strpos(json_encode(mcp_call('read_asset', array('path' => 'zzp2c_link.css'))), 'sk-live-789') === false, 'nothing read through a link over HTTP');
