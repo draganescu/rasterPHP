@@ -127,6 +127,10 @@ class newsletter
 		if ($reasons = validation_spam::holds($v->suspect(array()))) return $v->hold($reasons);
 		$status = self::subscribe(util::post('email'), util::post('name'), '/'.ltrim(strtok((string)config::get('uri_string'), '?'), '/'));
 		if ($status === false) {
+			// no key, no link to confirm with (subscribe() logged it): the
+			// form again with try_again, never "check your email" for a
+			// mail that can't be sent
+			if (self::unconfirmable()) return $v->hold(array());
 			$v->raise('email_invalid');
 			return template::instance()->form_state();
 		}
@@ -136,9 +140,19 @@ class newsletter
 		return false;
 	}
 
+	// Whether a sign-up here would wait for a confirmation that can't be
+	// mailed: double opt-in, in a web request, on a site with no key to
+	// sign the link with (util::secret(): data/secret can't be made or
+	// read, and there is no RASTER_SECRET). A command is another matter:
+	// it may lack the key the site has, and what it stores the site confirms.
+	static function unconfirmable() {
+		return PHP_SAPI !== 'cli' && config::get('newsletter_double_opt_in', true) && !util::secret_lasts();
+	}
+
 	// Subscribes an address from anywhere (a form, another model, a
 	// listener). Returns 'pending', 'confirmed', 'already' or false for a
-	// bad address. The address is looked up and stored in one transaction,
+	// bad address, and false, storing nothing, when the sign-up could never
+	// be confirmed (unconfirmable(), logged). The address is looked up and stored in one transaction,
 	// so on SQLite two sign-ups at once leave one subscriber. Links are
 	// signed, not stored (token()), so every link sent still works.
 	// newsletter.subscribed waits for the commit (also inside someone
@@ -147,6 +161,10 @@ class newsletter
 	static function subscribe($email, $name = '', $source = '') {
 		$email = strtolower(trim((string)$email));
 		if (!filter_var($email, FILTER_VALIDATE_EMAIL)) return false;
+		if (self::unconfirmable()) {
+			log::error('Newsletter sign-up refused: the site has no key to sign the confirmation link with. Set RASTER_SECRET, or let the web server make and read data/secret (raster doctor)');
+			return false;
+		}
 		self::connect();
 		$double = config::get('newsletter_double_opt_in', true);
 		return cms_records::transaction(function () use ($email, $name, $source, $double) {
@@ -313,7 +331,14 @@ class newsletter
 	// the confirmed subscribers, as rows (sql/confirmed_subscribers.sql)
 	static function subscribers() {
 		self::connect();
-		return self::table_ready() ? database::instance('newsletter')->confirmed_subscribers() : array();
+		return self::table_ready() ? self::with_tokens(database::instance('newsletter')->confirmed_subscribers()) : array();
+	}
+
+	// subscriber rows with each one's token (token()) for their links, as
+	// the rows had it when it was a column: deliver() takes it
+	protected static function with_tokens($rows) {
+		foreach ($rows as $n => $row) $rows[$n]['token'] = self::token($row);
+		return $rows;
 	}
 
 	// the latest issue sent from this URL, or null
@@ -324,7 +349,8 @@ class newsletter
 	}
 
 	// the confirmed subscribers an issue has not reached yet (all of them for
-	// null), as rows (sql/unreached_subscribers.sql). $lang: on a
+	// null), as rows of id, email, name and token, the one their links
+	// carry (sql/unreached_subscribers.sql). $lang: on a
 	// multilingual site, only those who read that language (i18n::of: a
 	// subscriber with none reads the default); null, or off, all of them
 	// (#200).
@@ -332,7 +358,7 @@ class newsletter
 		if ($lang !== null && i18n::enabled()) return self::reading($issue, (string)$lang);
 		if (!$issue || !$issue->id || !cms_store::table_exists('newsletterdelivery')) return self::subscribers();
 		if (!self::table_ready()) return array();
-		return database::instance('newsletter')->unreached_subscribers((int)$issue->id);
+		return self::with_tokens(database::instance('newsletter')->unreached_subscribers((int)$issue->id));
 	}
 
 	// recipients() of those who read $lang, with the rows' usual keys. A
@@ -352,7 +378,7 @@ class newsletter
 			unset($row['lang']);
 			$found[] = $row;
 		}
-		return $found;
+		return self::with_tokens($found);
 	}
 
 	// Sends a prepared issue (see prepare_issue) to the confirmed subscribers
@@ -397,7 +423,7 @@ class newsletter
 		$mail::keep_open();
 		try {
 			foreach (self::recipients($issue, $lang) as $subscriber) {
-				if (!self::deliver($html, $subject, $subscriber['email'], self::token($subscriber), $lang)) {
+				if (!self::deliver($html, $subject, $subscriber['email'], $subscriber['token'], $lang)) {
 					self::$failures[$subscriber['email']] = $mail::$last_error;
 					continue;
 				}

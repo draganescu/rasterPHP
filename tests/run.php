@@ -3227,7 +3227,9 @@ test('a link an older Raster mailed still works: its token is hashed at first us
 	// an old reader's next issue carries a signed link, and both unsubscribe
 	$id = $old('old-reader@example.com', $raw = bin2hex(random_bytes(20)), 'confirmed');
 	$signed = newsletter::token(array('id' => $id, 'email' => 'old-reader@example.com'));
-	same(array('id', 'email', 'name'), array_keys(newsletter::recipients(null)[0]), 'no token in the rows an issue is sent to:');
+	$row = current(array_filter(newsletter::recipients(null), function ($row) { return $row['email'] === 'old-reader@example.com'; }));
+	same(array('id', 'email', 'name', 'token'), array_keys($row));
+	same($signed, $row['token'], 'the rows an issue is sent to carry the signed token, not the stored one:');
 	check(strpos(http('GET', "$base/newsletter-unsubscribe?token=$signed")[1], 'old-reader@example.com') !== false, 'the signed link');
 	same($raw, $stored('old-reader@example.com'), 'a signed link leaves the old token alone:');
 	check(strpos(http('GET', "$base/newsletter-unsubscribe?token=$raw")[1], 'old-reader@example.com') !== false, 'the old link');
@@ -3271,6 +3273,121 @@ test('without a key that lasts no newsletter link is made: no confirmation is ma
 		if ($kept === null) @unlink($file); else file_put_contents($file, $kept);
 		R::exec('DELETE FROM subscriber WHERE email = ?', array('nokey@example.com'));
 	}
+});
+
+test('a site with no key takes no newsletter sign-up: the form again with try_again, nothing stored or mailed, and doctor says so', function () use ($root, $db, $maildir) {
+	cms_store::connect();
+	$file = APPBASE.'data/secret';
+	$kept = is_file($file) ? file_get_contents($file) : null;
+	$was = getenv('RASTER_SECRET');
+	$dir = "$maildir-nokey";
+	// a server like the suite's, but with no RASTER_SECRET: the key is data/secret
+	$port = free_port();
+	$server = proc_open(php_argv('-S', "127.0.0.1:$port", "$root/index.php"), array(1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes, $root, array('RASTER_DB' => $db, 'RASTER_MAIL' => "log://$dir", 'PATH' => getenv('PATH')));
+	for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++) usleep(100000);
+	$url = "http://127.0.0.1:$port";
+	$count = function ($email) { return (int)R::getCell('SELECT COUNT(*) FROM subscriber WHERE email = ?', array($email)); };
+	$doctor = function ($environment) use ($root) {
+		$found = array();
+		foreach (raster_project::doctor($root, 'application', $environment) as $c) if (strpos($c['title'], 'newsletter') !== false) $found[] = $c['status'].' '.$c['title'];
+		return $found;
+	};
+	try {
+		check(!newsletter::unconfirmable(), 'a command stores the sign-up, whatever its key');
+		// a file that is no key, as a full disk leaves it: the site has none
+		file_put_contents($file, 'abc');
+		list($status, $body, $headers) = form_post("$url/about", array('raster_form' => 'newsletter.signup', 'email' => 'nokey-web@example.com'));
+		same(200, $status, 'the form again, no redirect:');
+		same('', (string)location($headers), 'no check_email:');
+		check(strpos($body, 'That went too quickly') !== false, 'try_again shows');
+		check(strpos($body, 'value="nokey-web@example.com"') !== false, 'with what was typed');
+		same(0, $count('nokey-web@example.com'), 'subscribers stored:');
+		same(array(), glob("$dir/*.eml") ?: array(), 'mails:');
+		putenv('RASTER_SECRET');
+		util::$secret = null;
+		$title = "this user can't read data/secret (or it isn't a key); if the web server can't either, the spam stamp is off and the newsletter takes no sign-ups";
+		same(array("warn $title"), $doctor('development'));
+		same(array("fail $title"), $doctor('production'));
+		// no file and nowhere to make one
+		if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+			unlink($file);
+			$mode = fileperms(APPBASE.'data') & 0777;
+			chmod(APPBASE.'data', 0555);
+			try {
+				$title = "No key for the newsletter's links: there is no data/secret and application/data/ can't be written to";
+				same(array("warn $title"), $doctor('development'));
+				same(array("fail $title"), $doctor('production'));
+			} finally {
+				chmod(APPBASE.'data', $mode);
+			}
+		}
+		// no file yet, and the site can make one: nothing to say
+		@unlink($file);
+		same(array(), $doctor('production'), 'the site makes the key at its next request:');
+		// with a key the site signs up as ever, and doctor is quiet
+		file_put_contents($file, str_repeat('ab', 32));
+		same(array(), $doctor('production'), 'a key:');
+		// the form's stamp, signed with this site's key as the page would
+		$shown = time() - 60;
+		$stamp = $shown.'.'.hash_hmac('sha256', 'raster_ts|'.$shown, str_repeat('ab', 32));
+		list($status, , $headers) = form_post("$url/about", array('raster_form' => 'newsletter.signup', 'email' => 'key-web@example.com', 'raster_ts' => $stamp));
+		same(303, $status);
+		check(strpos(location($headers), 'done=check_email') !== false, location($headers));
+		same(1, $count('key-web@example.com'));
+		same(1, count(glob("$dir/*.eml") ?: array()), 'the confirmation:');
+		file_put_contents($file, 'abc');
+		putenv('RASTER_SECRET=from-the-environment');
+		same(array(), $doctor('production'), 'RASTER_SECRET is the key:');
+	} finally {
+		proc_terminate($server); proc_close($server);
+		putenv($was === false ? 'RASTER_SECRET' : "RASTER_SECRET=$was");
+		util::$secret = null;
+		if (isset($mode)) chmod(APPBASE.'data', $mode);
+		if ($kept === null) @unlink($file); else file_put_contents($file, $kept);
+		R::exec('DELETE FROM subscriber WHERE email IN (?, ?)', array('nokey-web@example.com', 'key-web@example.com'));
+		remove_dir($dir);
+	}
+});
+
+test('the rows an issue is sent to carry each reader\'s token, on the plain and the per-language path', function () {
+	$accepted = function ($rows, $what) {
+		check(count($rows) > 0, "$what: no rows");
+		foreach ($rows as $row) {
+			same(array('id', 'email', 'name', 'token'), array_keys($row), $what);
+			same(1, preg_match('/^'.(int)$row['id'].'-[a-f0-9]{64}$/', $row['token']), "$what: {$row['token']}");
+			$found = newsletter::find_by_token($row['token']);
+			same($row['email'], $found ? $found->email : null, "$what: the token is the reader's own");
+		}
+	};
+	p4b_subscribers(function ($add) use ($accepted) {
+		$add('plain@example.test');
+		$add('reached@example.test');
+		$add('ro@example.test', array('lang' => 'ro'));
+		// a row an older Raster made keeps its stored token to itself
+		$add('old@example.test', array('token' => str_repeat('c', 40)));
+		$issue = R::dispense('newsletterissue');
+		$issue->url = '/zz-token-rows';
+		R::store($issue);
+		$delivery = R::dispense('newsletterdelivery');
+		$delivery->issue = (int)$issue->id;
+		$delivery->email = 'reached@example.test';
+		R::store($delivery);
+		try {
+			$accepted(newsletter::subscribers(), 'subscribers()');
+			$accepted(newsletter::recipients(null), 'recipients(null)');
+			$accepted(newsletter::recipients($issue), 'recipients($issue)');
+			same(3, count(newsletter::recipients($issue)), 'not yet reached:');
+			with_settings(array('multilingual' => true, 'languages' => array('en', 'ro')), function () use ($accepted, $issue) {
+				$accepted(newsletter::recipients(null, 'ro'), 'recipients(null, ro)');
+				$accepted(newsletter::recipients(null, 'en'), 'recipients(null, en)');
+				$accepted(newsletter::recipients($issue, 'en'), 'recipients($issue, en)');
+				same(array('ro@example.test'), array_column(newsletter::recipients($issue, 'ro'), 'email'));
+			});
+		} finally {
+			R::exec('DELETE FROM newsletterdelivery WHERE issue = ?', array((int)$issue->id));
+			R::trash($issue);
+		}
+	});
 });
 
 test('a sign-up inside a transaction is mailed after the commit, and not at all after a rollback (#77)', function () use ($maildir) {
@@ -13616,7 +13733,7 @@ test('P4.B: newsletter recipients in a language are those who read it; no lang, 
 			same(array('cy@example.test', 'eve@example.test'), $emails(newsletter::recipients(null, 'ro')), 'ro');
 			same(array('ana@example.test', 'bob@example.test', 'dan@example.test', 'fay@example.test'), $emails(newsletter::recipients(null, 'en')), "en: '' and a dropped language too");
 			$row = newsletter::recipients(null, 'ro')[0];
-			same(array('id', 'email', 'name'), array_keys($row), 'the rows keep their keys');
+			same(array('id', 'email', 'name', 'token'), array_keys($row), 'the rows keep their keys');
 			// an issue: only those it has not reached
 			$issue = R::dispense('newsletterissue');
 			$issue->url = '/ro/zzp4b-issue';
@@ -13639,7 +13756,7 @@ test('P4.B: newsletter recipients in a language are those who read it; no lang, 
 		foreach (p4_off_settings() as $what => $setting) {
 			with_settings($setting, function () use ($what) {
 				same(newsletter::recipients(null), newsletter::recipients(null, 'ro'), $what);
-				same(array('id', 'email', 'name'), array_keys(newsletter::recipients(null, 'ro')[0]), $what);
+				same(array('id', 'email', 'name', 'token'), array_keys(newsletter::recipients(null, 'ro')[0]), $what);
 			});
 		}
 	});

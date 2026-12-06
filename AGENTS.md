@@ -1313,7 +1313,8 @@ bundled model declares none of its types, and `lint` warns.
   - `print.newsletter.count`.
   - From code: `newsletter::subscribe($email, $name, $source)` does what the
     form does (and sends the confirmation) and returns `pending`,
-    `confirmed`, `already` or false. It looks the address up and stores it
+    `confirmed`, `already` or false (a bad address, or a site with no key,
+    below). It looks the address up and stores it
     in one transaction, so sign-ups at once leave one subscriber;
     inside another transaction it joins it. Confirming and unsubscribing
     read and write the subscriber under the same lock, so a sign-up at
@@ -1337,7 +1338,25 @@ bundled model declares none of its types, and `lint` warns.
     `data/secret` it can't read or that the site hasn't made yet) can make
     no link: `raster send` refuses with an error, `send_issue()` throws,
     and a sign-up made there is stored but its confirmation is not mailed
-    (logged). A new key ends the links already mailed.
+    (logged): the site has the key, and mails the link when the address
+    signs up there again. A new key ends the links already mailed.
+  - **A site with no key at all** (no `RASTER_SECRET`, and a `data/secret`
+    the web server can't make, can't read, or that isn't a key) can
+    confirm nobody. With double opt-in, a sign-up in a web request is
+    then refused before anything is stored or mailed
+    (`newsletter::unconfirmable()`): the form comes again with what was
+    typed and the alert `try_again`, never `check_email`;
+    `newsletter::subscribe()` returns false; the error log says why.
+    Without double opt-in the address is subscribed as ever. `doctor`
+    reports it on a site whose views use the newsletter, a warning in
+    development and a failure in production: "this user can't read
+    data/secret (or it isn't a key) … and the newsletter takes no
+    sign-ups", or "No key for the newsletter's links: there is no
+    data/secret and <app>/data/ can't be written to".
+  - The rows `newsletter::recipients()` and `subscribers()` return are
+    `id`, `email`, `name` and `token`, the signed one (empty in a command
+    without the key), so `deliver($html, $subject, $row['email'],
+    $row['token'])` gives each reader their link.
   - Links mailed by Raster 2.2.57 and earlier carry a random 40 hex token
     that was kept as it was in `subscriber.token`. They still work: the
     first time one is used its row keeps the token's sha256 instead, and
